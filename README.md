@@ -27,6 +27,12 @@ Three more were written to try the memory model, and use only what the compiler 
 | [tasks](projects/tasks) | a service with a router, a store in memory and several clients that change the same task |
 | [crawler](projects/crawler) | visits a simulated site with several workers: depth limit, timeouts, retries, broken links |
 
+One is an emulator: a program that behaves like another machine. Public test programs say whether such a program is right, so it is a good test for the compiler too. It comes with a small game: `cd examples/projects/chip8 && tsootr run . -- run programs/catch.hex --keys programs/catch.keys` plays a recording of it in the terminal.
+
+| Project | What it is |
+|---|---|
+| [chip8](projects/chip8) | runs programs for CHIP-8, a very small machine from 1977: instructions as an enum, bits and bytes, a picture in the terminal, recorded keys, tests with a table of cases |
+
 One is a web service with a command line that talks to it ([std/http](https://github.com/tsootr/std-docs/blob/main/http.md)). It works with `curl` too; the first lines of `main.tsr` show how.
 
 | Project | What it is |
