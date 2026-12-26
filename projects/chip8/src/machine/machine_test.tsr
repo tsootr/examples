@@ -49,13 +49,7 @@ test "every instruction is shown as assemblers write it" for (word, text) in [
 }
 
 test "other words mean nothing" for word in [
-    0x0000,
-    0x01E0,
-    0x5AB1,
-    0x8AB8,
-    0x9AB1,
-    0xEA9F,
-    0xFA66,
+    0x0000, 0x01E0, 0x5AB1, 0x8AB8, 0x9AB1, 0xEA9F, 0xFA66,
 ] {
     expect_eq(Op.decode(UInt16(word)), none);
 }

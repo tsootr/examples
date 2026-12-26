@@ -68,7 +68,7 @@ impl Machine {
     /// numbers it gives.
     pub fn new(program: Bytes, seed: Int = 1) -> Machine fails MachineError {
         val most = MEMORY - START;
-        guard program.len() <= most else { fail .TooLarge(size: program.len(), most: most); }
+        guard program.len() <= most else { fail .TooLarge(size: program.len(), most); }
         mut memory: [Byte; MEMORY] = [0; MEMORY];
         for (digit, rows) in DIGITS.enumerate() {
             for (n, row) in rows.enumerate() { memory[5 * digit + n] = row; }
