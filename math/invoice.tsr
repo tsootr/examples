@@ -1,0 +1,118 @@
+// Money with `Decimal`: an invoice, its tax, and a bill split between people.
+//
+// A `Float` stores most decimal fractions approximately: 0.1 + 0.2 is
+// 0.30000000000000004. That is fine for measurements, but not for money, where
+// every cent must add up. A `Decimal` stores the exact decimal digits.
+//
+// Shows:
+//   - `Decimal` literals (`val price: Decimal = 4.99`), which are exact;
+//   - multiplying by a quantity, and summing lines;
+//   - rounding the tax to the cent with an explicit rounding mode;
+//   - splitting a total with `allocate`, so the shares add up to the total exactly;
+//   - JSON with the exact digits;
+//   - statistics on order values with `std/math/stats`;
+//   - a property test proving that `allocate` never loses or creates a cent.
+// Reference: https://github.com/tsootr/std-docs/blob/main/math.md
+
+import std/math.{Decimal, Rounding};
+import std/math/stats;
+import std/json;
+import std/testing/gen;
+
+@derive(Data, Copy, Eq, Debug)
+struct Line { name: Str, qty: Int, unit_price: Decimal }
+
+// 20 % VAT. The literal takes the type `Decimal` from the declaration: exact.
+val VAT_RATE: Decimal = 0.20;
+
+fn line_total(l: Line) -> Decimal => l.unit_price * Decimal.from(l.qty);
+
+fn net(lines: List<Line>) -> Decimal =>
+    lines.iter().fold(Decimal.ZERO, fn(sum, l) => sum + line_total(l));
+
+// The tax is computed on the invoice total and rounded half up to the cent,
+// as many tax authorities require. 58.37 * 0.20 is 11.6740, which becomes 11.67.
+fn vat(net: Decimal, mode: Rounding = .HalfUp) -> Decimal => (net * VAT_RATE).round(2, mode);
+
+fn sample_lines() -> List<Line> => [
+    Line { name: "Notebook", qty: 3, unit_price: 4.99 },
+    Line { name: "Pen", qty: 10, unit_price: 0.35 },
+    Line { name: "Backpack", qty: 1, unit_price: 39.90 },
+];
+
+fn main() -> () fails Error {
+    val lines = sample_lines();
+    for l in lines {
+        println("{l.name:<9} {l.qty:>2} x {l.unit_price} = {line_total(l)}");
+    }
+    val n = net(lines);
+    val total = n + vat(n);
+    println("net {n}, VAT {vat(n)}, total {total}");
+
+    // Three people share the bill. 70.04 / 3 is 23.3466…: `allocate` gives the
+    // extra cents to the first shares instead of losing them.
+    val split = total.allocate(3).join(", ");
+    println("split 3 ways: {split}");
+
+    val a: Decimal = 0.1;
+    val b: Decimal = 0.2;
+    println("float: {0.1 + 0.2}, decimal: {a + b}");
+
+    val orders: List<Decimal> = [70.04, 12.50, 99.99, 45.00, 8.73];
+    val values = orders.map(fn(d) => d.to_float());    // statistics work on floats
+    println("orders: median {try stats.median(values):.2}, mean {try stats.mean(values):.2}");
+}
+// Output:
+// Notebook   3 x 4.99 = 14.97
+// Pen       10 x 0.35 = 3.50
+// Backpack   1 x 39.90 = 39.90
+// net 58.37, VAT 11.67, total 70.04
+// split 3 ways: 23.35, 23.35, 23.34
+// float: 0.30000000000000004, decimal: 0.3
+// orders: median 45.00, mean 47.25
+
+// ---- Tests --------------------------------------------------------------------
+
+test "invoice totals are exact" {
+    val lines = sample_lines();
+    expect_eq(line_total(lines[0]), 14.97);
+    expect_eq(net(lines), 58.37);
+    expect_eq(vat(net(lines)), 11.67);
+}
+
+test "the rounding mode decides ties" {
+    // 0.125 * 0.20 is 0.0250: exactly halfway between 0.02 and 0.03.
+    expect_eq(vat(0.125, mode: .HalfUp), 0.03);
+    expect_eq(vat(0.125, mode: .HalfEven), 0.02);
+    expect_eq(vat(0.125, mode: .Down), 0.02);
+}
+
+test "scale is kept for display" {
+    val price: Decimal = 39.90;
+    expect_eq(price.to_str(), "39.90");
+    expect_eq(price.scale(), 2);
+    expect_eq(price, 39.9);                            // equal values, different scales
+}
+
+test "allocation never loses or creates a cent" for (cents: Int) in gen.range(0..10_000_000) {
+    val total = Decimal.from(cents).div(100, scale: 2);
+    for parts in 1..20 {
+        val shares = total.allocate(parts);
+        expect_eq(shares.len(), parts);
+        expect_eq(shares.iter().fold(Decimal.ZERO, fn(sum, s) => sum + s), total);
+        // No share differs from another by more than one cent.
+        val (lo, hi) = (shares.iter().min() ?? Decimal.ZERO, shares.iter().max() ?? Decimal.ZERO);
+        expect(hi - lo <= 0.01);
+    }
+}
+
+test "JSON keeps the exact digits" {
+    val line = Line { name: "Pen", qty: 10, unit_price: 0.35 };
+    val text = json.encode(line);
+    expect_eq(text, r"""{"name":"Pen","qty":10,"unit_price":0.35}""");
+    expect_eq(json.decode<Line>(text), ok(line));
+}
+
+test "statistics need at least one value" {
+    expect_err(stats.mean(List<Float>.new()), stats.EmptyInput);
+}

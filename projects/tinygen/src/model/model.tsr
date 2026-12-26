@@ -1,0 +1,177 @@
+import std/fs.{Path, FsError};
+import std/json;
+import std/gpu.{Device, Buffer, GpuError};
+import std/gpu/ops.{Tensor, QTensor, Quant, QuantError, KvCache, AttentionParams, RopeParams};
+
+/// The token that ends a text. Tokens 0 to 255 are the bytes of the text.
+pub val END: Int32 = 256;
+
+/// The shape of a model, from `model.json`.
+@derive(Data, Debug, Plain)
+@open
+pub struct ModelConfig {
+    /// 257: the 256 byte values, and `END`.
+    vocab: Int,
+    /// The width of the vector that represents each token.
+    dim: Int,
+    layers: Int,
+    heads: Int,
+    kv_heads: Int,
+    head_dim: Int,
+    /// The width of the feed-forward part of each layer.
+    ffn_dim: Int,
+    rope_base: Float = 10000.0,
+}
+
+impl ModelConfig {
+    pub fn attention(self) -> AttentionParams =>
+        AttentionParams { heads: self.heads, kv_heads: self.kv_heads, head_dim: self.head_dim };
+
+    pub fn rope(self) -> RopeParams =>
+        RopeParams { dims: self.head_dim, base: self.rope_base, pairs: .Halves };
+}
+
+/// The weights of one layer. Matrices are compressed, one output per row.
+@open
+pub struct Layer {
+    attn_norm: Tensor<Float32>,
+    wq: QTensor,
+    wk: QTensor,
+    wv: QTensor,
+    wo: QTensor,
+    ffn_norm: Tensor<Float32>,
+    w_gate: QTensor,
+    w_up: QTensor,
+    w_down: QTensor,
+}
+
+/// A model whose weights are on the GPU.
+@open
+pub struct Model {
+    device: Device,
+    config: ModelConfig,
+    embed: QTensor,
+    layers: List<Layer>,
+    final_norm: Tensor<Float32>,
+    output: QTensor,
+}
+
+impl Model {
+    /// Memory for the keys and values of `tokens` tokens, shared by every sequence.
+    pub fn new_cache(self, tokens: Int) -> KvCache fails GpuError =>
+        try KvCache.new(self.device, layers: self.config.layers, kv_heads: self.config.kv_heads,
+            head_dim: self.config.head_dim, max_tokens: tokens);
+}
+
+@derive(Error, Debug)
+pub enum LoadError {
+    @{ msg: "the model has no tensor named {name}" }
+    Missing(name: Str),
+
+    @{ msg: "tensor {name}: {reason}" }
+    BadTensor(name: Str, reason: Str),
+
+    @{ msg: "cannot read model.json: {cause}", source: cause }
+    Description(cause: json.DecodeError),
+
+    @{ msg: "{cause}", source: cause }
+    Text(cause: Utf8Error),
+
+    @{ msg: "{cause}", source: cause }
+    Fs(cause: FsError),
+
+    @{ msg: "{cause}", source: cause }
+    Gpu(cause: GpuError),
+
+    @{ msg: "{cause}", source: cause }
+    Quant(cause: QuantError),
+}
+
+/// Where one tensor's bytes are in `weights.bin`.
+@derive(Data, Debug, Copy)
+struct TensorInfo {
+    shape: List<Int>,
+    offset: Int,
+    size: Int,
+    /// The compression format; `none` for uncompressed `Float32` values.
+    format: Option<Quant> = none,
+}
+
+@derive(Data, Debug)
+struct ModelFile {
+    config: ModelConfig,
+    tensors: Map<Str, TensorInfo>,
+}
+
+impl Model {
+    /// Loads a model directory: `model.json` describes the tensors, and
+    /// `weights.bin` holds them. Each tensor goes from the file to the GPU in
+    /// pieces, so the file is never held in memory.
+    pub fn load(own device: Device, dir: Path) -> Model fails LoadError with Fs {
+        val file = try json.decode<ModelFile>(try fs.read_to_str(dir / "model.json"));
+        val c = file.config;
+        val w = Weights { path: dir / "weights.bin", tensors: file.tensors };
+        val attn = c.heads * c.head_dim;
+        val kv = c.kv_heads * c.head_dim;
+        mut layers: List<Layer> = [];
+        for i in 0..c.layers {
+            layers.push(Layer {
+                attn_norm: try w.plain(device, "layers.{i}.attn_norm", [c.dim]),
+                wq: try w.quant(device, "layers.{i}.wq", [attn, c.dim]),
+                wk: try w.quant(device, "layers.{i}.wk", [kv, c.dim]),
+                wv: try w.quant(device, "layers.{i}.wv", [kv, c.dim]),
+                wo: try w.quant(device, "layers.{i}.wo", [c.dim, attn]),
+                ffn_norm: try w.plain(device, "layers.{i}.ffn_norm", [c.dim]),
+                w_gate: try w.quant(device, "layers.{i}.w_gate", [c.ffn_dim, c.dim]),
+                w_up: try w.quant(device, "layers.{i}.w_up", [c.ffn_dim, c.dim]),
+                w_down: try w.quant(device, "layers.{i}.w_down", [c.dim, c.ffn_dim]),
+            });
+        }
+        Model {
+            embed: try w.quant(device, "embed", [c.vocab, c.dim]),
+            final_norm: try w.plain(device, "final_norm", [c.dim]),
+            output: try w.quant(device, "output", [c.vocab, c.dim]),
+            layers,
+            config: c,
+            device,
+        }
+    }
+}
+
+/// The tensors of `weights.bin`, by name.
+struct Weights {
+    path: Path,
+    tensors: Map<Str, TensorInfo>,
+}
+
+impl Weights {
+    /// Where the tensor is, after checking that it has the shape the model needs.
+    fn find(self, name: Str, shape: List<Int>) -> TensorInfo fails LoadError {
+        val info = self.tensors[name]?.copy() ?? fail .Missing(name: name);
+        guard info.shape == shape else {
+            fail .BadTensor(name: name, reason: "shape {info.shape:?}, expected {shape:?}");
+        }
+        info
+    }
+
+    fn upload(self, device: Device, info: TensorInfo) -> Buffer<Byte> fails LoadError with Fs =>
+        try device.upload_file(self.path, info.offset..info.offset + info.size);
+
+    /// Compressed weights.
+    fn quant(self, device: Device, name: Str, shape: List<Int>) -> QTensor fails LoadError with Fs {
+        val info = try self.find(name, shape);
+        guard info.format is some(format) else {
+            fail .BadTensor(name: name, reason: "expected compressed weights");
+        }
+        try QTensor.from_buffer((try self.upload(device, info)).freeze(), format, info.shape)
+    }
+
+    /// Uncompressed `Float32` values, such as normalisation weights.
+    fn plain(self, device: Device, name: Str, shape: List<Int>) -> Tensor<Float32> fails LoadError with Fs {
+        val info = try self.find(name, shape);
+        guard info.format.is_none() && info.size == 4 * shape[0] else {
+            fail .BadTensor(name: name, reason: "expected {shape[0]} Float32 values");
+        }
+        Tensor.from_buffer((try self.upload(device, info)).view<Float32>().freeze(), shape)
+    }
+}

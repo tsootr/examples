@@ -1,0 +1,164 @@
+// Redis: caching, invalidation, a shared rate limit and a job queue.
+//
+// Shows:
+//   - cache-aside reads with `r.cached` (computed once, then served from Redis);
+//   - invalidation on update: `del`, plus `publish` so other instances drop
+//     their local copy;
+//   - a rate limit shared by every instance (`redis.RateLimiter`);
+//   - a background worker taking jobs from a stream with a consumer group;
+//   - tests with `Redis.in_memory()`, a fake repository and `FakeClock`.
+//
+// Works the same with Valkey and other Redis-compatible servers.
+// Reference: https://github.com/tsootr/std-docs/blob/main/redis.md, https://github.com/tsootr/book/blob/main/14-building-a-web-service.md#caching-with-redis
+
+import std/http.{Server, Router, Request, Response, Status, BadRequest};
+import std/redis.{Redis};
+import std/sql;
+import std/sql.{Db};
+import std/sql/postgres;
+import std/log;
+
+@derive(Data, Row, Eq, Debug)
+struct Product {
+    id: Int,
+    name: Str,
+    price_cents: Int,
+}
+
+@derive(Fake)
+capability trait Products {
+    fn find(self, id: Int) -> Product fails ApiError;
+    fn update_price(self, id: Int, price_cents: Int) -> () fails ApiError;
+}
+
+@derive(Error, Problem, Debug)
+enum ApiError {
+    @{ status: 404, msg: "product {id} not found" }
+    NotFound(id: Int),
+
+    @{ status: 400, msg: "invalid request", source: cause }
+    Request(cause: BadRequest),
+
+    @{ status: 503, msg: "service unavailable", source: cause, private: [cause] }
+    Redis(cause: redis.Error),
+
+    @{ status: 503, msg: "service unavailable", source: cause, private: [cause] }
+    Db(cause: sql.Error),
+}
+
+// The production implementation of `Products`, on PostgreSQL.
+struct PgProducts { db: Db }
+
+impl Products for PgProducts {
+    fn find(self, id: Int) -> Product fails ApiError {
+        try self.db.query_opt<Product>(sql"SELECT id, name, price_cents FROM products WHERE id = {id}")
+            ?? fail .NotFound(id)
+    }
+
+    fn update_price(self, id: Int, price_cents: Int) -> () fails ApiError {
+        val n = try self.db.execute(sql"UPDATE products SET price_cents = {price_cents} WHERE id = {id}");
+        guard n == 1 else { fail .NotFound(id); }
+    }
+}
+
+val PRODUCT_TTL = 10m;
+val JOBS = "jobs:emails";
+
+fn product_key(id: Int) -> Str => "product:{id}";
+
+// ---- Reads and writes ---------------------------------------------------------
+
+fn get_product(r: Redis, id: Int) -> Product fails ApiError with Products {
+    try r.cached<Product>(product_key(id), ttl: PRODUCT_TTL, fn() => try Products.find(id))
+}
+
+fn change_price(r: Redis, id: Int, price_cents: Int) -> () fails ApiError with Products {
+    try Products.update_price(id, price_cents);
+    try r.del([product_key(id)]);                       // the next read recomputes it
+    try r.publish("invalidate", product_key(id));       // for instances with a local copy
+    try r.xadd(JOBS, ["kind": "price_changed", "product": id.to_str()]);
+}
+
+// ---- HTTP ---------------------------------------------------------------------
+
+@derive(Data)
+struct PriceChange { price_cents: Int }
+
+fn routes(r: Redis) -> Router with Products => Router.new()
+    .get("/products/:id", fn[r](req) => Response.json(try get_product(r, try req.param_int("id"))))
+    .put("/products/:id/price", fn[r](req) {
+        val change = try req.json<PriceChange>();
+        try change_price(r, try req.param_int("id"), change.price_cents);
+        Response.status(Status.NoContent)
+    })
+    .use(http.middleware.rate_limit(
+        per: 1m, max: 120,
+        key: fn(req) => req.remote_addr().ip().to_str(),
+        store: redis.RateLimiter.new(r),                // one limit across all instances
+    ));
+
+// ---- Worker: a durable job queue ----------------------------------------------
+
+fn email_worker(r: Redis, name: Str) -> () fails redis.Error with Log {
+    try r.xgroup_create(JOBS, "mailers");
+    loop {
+        // Waits up to 5s for new entries; each entry goes to exactly one worker.
+        for job in try r.xread_group(JOBS, "mailers", consumer: name) {
+            log.info("sending price-change emails", ["product": job.fields["product"] ?? "?"]);
+            try r.xack(JOBS, "mailers", [job.id]);     // unacknowledged jobs are retried
+        }
+    }
+}
+
+fn main() -> () fails Error {
+    val db = try postgres.connect(env.var("DATABASE_URL") ?? "postgres://localhost/shop");
+    val r = try redis.connect(env.var("REDIS_URL") ?? "redis://localhost:6379");
+    using Products = PgProducts { db } {
+        scope {
+            spawn email_worker(r, "worker-1");          // stops at shutdown with the scope
+            val server = try Server.bind(":8080");
+            try server.serve(routes(r));
+        }
+    }
+}
+
+// ---- Tests --------------------------------------------------------------------
+
+fn widget() -> Product => Product { id: 1, name: "Widget", price_cents: 500 };
+
+test "the second read comes from the cache" {
+    val products = FakeProducts.new().on_find(fn(_) => widget());
+    using Products = products, Clock = FakeClock.epoch() {
+        val r = Redis.in_memory();
+        expect_eq(expect_ok(get_product(r, 1)), widget());
+        expect_eq(expect_ok(get_product(r, 1)), widget());
+        expect_eq(products.calls.find.len(), 1);
+    }
+}
+
+test "cached products expire after the TTL" {
+    val products = FakeProducts.new().on_find(fn(_) => widget());
+    using Products = products, Clock = FakeClock.epoch() {
+        val r = Redis.in_memory();
+        expect_ok(get_product(r, 1));
+        Clock.advance(PRODUCT_TTL + 1s);
+        expect_ok(get_product(r, 1));
+        expect_eq(products.calls.find.len(), 2);
+    }
+}
+
+test "a price change invalidates the cache" {
+    val products = FakeProducts.new()
+        .on_find(fn(_) => widget())
+        .on_update_price(fn(_, _) => ());
+    using Products = products, Clock = FakeClock.epoch() {
+        val r = Redis.in_memory();
+        expect_ok(get_product(r, 1));
+        expect_ok(change_price(r, id: 1, price_cents: 450));
+
+        expect_eq(expect_ok(r.exists(product_key(1))), false);
+        expect_ok(get_product(r, 1));                  // recomputed from the repository
+        expect_eq(products.calls.find.len(), 2);
+        expect_eq(products.calls.update_price, [(1, 450)]);
+    }
+}

@@ -1,0 +1,56 @@
+import std/sql;
+import std/sql.{Db};
+import std/fs.{FsError};
+
+/// Where links are kept. Code that reads or writes links asks for this
+/// capability; `main` provides `SqlLinks`, and tests can provide another.
+pub capability trait LinkStore {
+    fn insert(self, code: Str, url: Str, at: Time) -> Link fails LinkError;
+    fn get(self, code: Str) -> Link fails LinkError;
+    /// Counts one visit and returns the link's URL.
+    fn visit(self, code: Str) -> Str fails LinkError;
+    fn delete(self, code: Str) -> () fails LinkError;
+}
+
+/// The links in an SQL database.
+pub struct SqlLinks { db: Db }
+
+impl SqlLinks {
+    /// Applies the pending migrations, then uses the database.
+    pub fn open(own db: Db) -> SqlLinks fails sql.Error, FsError with Fs, Log {
+        for name in try sql.migrate(db, sql.embedded_migrations()) {
+            log.info("migration applied", ["name": name]);
+        }
+        SqlLinks { db }
+    }
+}
+
+impl LinkStore for SqlLinks {
+    fn insert(self, code: Str, url: Str, at: Time) -> Link fails LinkError {
+        self.db.query_one<Link>(sql"""
+            INSERT INTO links (code, url, created_at) VALUES ({code}, {url}, {at})
+            RETURNING code, url, created_at, visits""") catch {
+            .UniqueViolation(_) => fail .Taken(code: code),
+            e => fail .Db(cause: e),
+        }
+    }
+
+    fn get(self, code: Str) -> Link fails LinkError {
+        val found = try self.db.query_opt<Link>(
+            sql"SELECT code, url, created_at, visits FROM links WHERE code = {code}");
+        found ?? fail .NotFound(code: code)
+    }
+
+    fn visit(self, code: Str) -> Str fails LinkError {
+        // One statement counts the visit and reads the URL, so two visits at
+        // the same time can't both read the old count.
+        val url = try self.db.query_opt<Str>(
+            sql"UPDATE links SET visits = visits + 1 WHERE code = {code} RETURNING url");
+        url ?? fail .NotFound(code: code)
+    }
+
+    fn delete(self, code: Str) -> () fails LinkError {
+        val deleted = try self.db.execute(sql"DELETE FROM links WHERE code = {code}");
+        guard deleted == 1 else { fail .NotFound(code: code); }
+    }
+}

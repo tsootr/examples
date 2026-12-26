@@ -1,0 +1,77 @@
+import std/http;
+import std/http.{Router, Request, Response, Event, BadRequest};
+import ~/gen.{Job, Piece, Sampling, Limits};
+
+/// The body of `POST /v1/generate`.
+@derive(Data, Debug)
+@open
+pub struct GenerateRequest {
+    prompt: Str,
+    max_tokens: Int = 128,
+    temperature: Float = 0.8,
+    top_p: Float = 0.95,
+}
+
+@derive(Error, Problem, Debug)
+pub enum ApiError {
+    @{ status: 422, msg: "{reason}" }
+    Invalid(reason: Str),
+
+    @{ status: 503, msg: "too many requests are waiting; try again in a moment" }
+    Busy,
+
+    @{ status: 503, msg: "the server is shutting down" }
+    ShuttingDown,
+}
+
+pub fn routes(own jobs: Sender<Job>, limits: Limits) -> Router with Rand {
+    Router.new()
+        .get("/health", fn(_) => "ok")
+        .post("/v1/generate", fn(req) => try generate(req, jobs, limits))
+        .use(http.middleware.request_id())
+        .use(http.middleware.access_log())
+}
+
+/// `POST /v1/generate`: streams the text as Server-Sent Events, a `token`
+/// event per piece of text and a `done` event at the end.
+fn generate(req: Request, jobs: Sender<Job>, limits: Limits) -> Response fails ApiError, BadRequest with Rand {
+    val body = try req.json<GenerateRequest>();
+    try check(body, limits);
+    // Room for every piece the job can send, so the generator never waits for a slow client.
+    val (tx, rx) = channel<Piece>(capacity: body.max_tokens + 2);
+    val job = Job {
+        prompt: Bytes.from(body.prompt),
+        max_tokens: body.max_tokens,
+        sampling: Sampling { temperature: body.temperature, top_p: body.top_p, seed: rand.int(0..Int.MAX) },
+        out: tx,
+    };
+    // When the queue is full, answer at once instead of making the client wait.
+    jobs.try_send(job) catch {
+        Full {} => fail .Busy,
+        Closed {} => fail .ShuttingDown,
+    };
+    Response.sse(fn(mut stream) {
+        for piece in rx {
+            match piece {
+                .Text(text) => try stream.send(Event.text(text).name("token")),
+                .Done(finish) => try stream.send(Event.json(finish).name("done")),
+            }
+        }
+    })
+}
+
+fn check(body: GenerateRequest, limits: Limits) -> () fails ApiError {
+    guard !body.prompt.is_empty() else { fail .Invalid(reason: "the prompt is empty"); }
+    guard body.prompt.len() <= limits.max_prompt else {
+        fail .Invalid(reason: "the prompt is longer than {limits.max_prompt} bytes");
+    }
+    guard body.max_tokens >= 1 && body.max_tokens <= limits.max_tokens else {
+        fail .Invalid(reason: "max_tokens must be between 1 and {limits.max_tokens}");
+    }
+    guard body.temperature >= 0.0 && body.temperature <= 2.0 else {
+        fail .Invalid(reason: "temperature must be between 0 and 2");
+    }
+    guard body.top_p > 0.0 && body.top_p <= 1.0 else {
+        fail .Invalid(reason: "top_p must be more than 0 and at most 1");
+    }
+}

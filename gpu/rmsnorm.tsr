@@ -1,0 +1,184 @@
+// GPU code in Tsootr: a custom kernel, the ready-made inference operations, and a
+// tiny "language model" generating tokens with a recorded launch sequence.
+//
+// A GPU runs one function, the *kernel*, thousands of times at once: once per
+// thread. Threads come in groups that share a small, fast memory and can combine
+// their values (here: a sum over the group).
+//
+// Shows:
+//   - a `@kernel` for RMS normalisation, one group of threads per row, with a
+//     group-wide sum;
+//   - the same operation from `std/gpu/ops`, and a test that both agree;
+//   - compressed (quantized) weights, `ops.embedding`, `ops.linear`, `ops.argmax`;
+//   - a decoding step recorded once as a `Graph` and replayed for every token;
+//   - tests that run on the CPU with `CpuGpu`, which checks every bounds access and
+//     every race between threads, with several subgroup sizes;
+//   - `tsootr test --gpu=all` runs the same tests on each real GPU of the machine.
+// Reference: https://github.com/tsootr/book/blob/main/19-gpu-programming.md, https://github.com/tsootr/std-docs/blob/main/gpu.md, https://github.com/tsootr/std-docs/blob/main/gpu-ops.md
+
+import std/gpu.{Device, Buffer, ReadBuffer, Queue, Grid, CpuGpu, GpuError};
+import std/gpu/ops.{Tensor, QTensor, Quant};
+import std/gpu/ops;
+import std/testing/gen;
+
+// ---- A custom kernel --------------------------------------------------------------
+
+// RMS normalisation divides each row by its root mean square, sqrt(mean(x²) + eps),
+// then multiplies element j by w[j]. Language models do this before every layer.
+//
+// One group per row. Each thread handles the columns local_id, local_id + group_size,
+// …; `gpu.group.sum` adds the partial sums of all threads of the group. The writes
+// `out[base + c]` follow a pattern the compiler proves free of races: distinct rows
+// per group, distinct columns per thread.
+@kernel
+fn rms_norm_rows(x: Buffer<Float32>, w: ReadBuffer<Float32>, mut out: Buffer<Float32>, cols: Int, eps: Float32) -> () {
+    val base = gpu.group_id() * cols;
+    mut sum: Float32 = 0.0;
+    mut c = gpu.local_id();
+    while c < cols {
+        val v = x[base + c];
+        sum += v * v;
+        c += gpu.group_size();
+    }
+    val total = gpu.group.sum(sum);              // every thread of the group: same value
+    val scale = 1.0 / (total / Float32(cols) + eps).sqrt();
+    c = gpu.local_id();
+    while c < cols {
+        out[base + c] = x[base + c] * scale * w[c];
+        c += gpu.group_size();
+    }
+}
+
+fn rms_norm_gpu(dev: Device, x: List<Float32>, w: List<Float32>, rows: Int) -> List<Float32> fails GpuError {
+    val cols = w.len();
+    val xb = try dev.upload(x);
+    val wb = (try dev.upload(w)).freeze();
+    mut out = try dev.alloc<Float32>(rows * cols);
+    dev.queue().launch(rms_norm_rows(xb, wb, &out, cols, eps: 1e-6), grid: Grid.groups(rows, group: 64));
+    out.download()
+}
+
+// The reference: plain CPU code, easy to check by eye.
+fn rms_norm_cpu(x: List<Float32>, w: List<Float32>, rows: Int) -> List<Float32> {
+    val cols = w.len();
+    mut out = List<Float32>.filled(0.0, rows * cols);
+    for r in 0..rows {
+        mut sum: Float32 = 0.0;
+        for c in 0..cols { sum += x[r * cols + c] * x[r * cols + c]; }
+        val scale = 1.0 / (sum / Float32(cols) + 1e-6).sqrt();
+        for c in 0..cols { out[r * cols + c] = x[r * cols + c] * scale * w[c]; }
+    }
+    out
+}
+
+// ---- A tiny model that counts -------------------------------------------------------
+
+// Vocabulary of 32 tokens, width 64. The weights are chosen by hand so that the
+// most likely token after t is (t + 1) % 32: the "model" counts. A real model has
+// the same shape of computation, with billions of learned weights instead.
+val VOCAB = 32;
+val WIDTH = 64;
+
+struct TinyModel { embed: QTensor, norm: Tensor<Float32>, out: QTensor }
+
+// A matrix with a single 1.0 per row, at column `col(row)`.
+fn one_hot_rows(rows: Int, cols: Int, col: fn(Int) -> Int) -> List<Float32> {
+    mut data = List<Float32>.filled(0.0, rows * cols);
+    for r in 0..rows { data[r * cols + col(r)] = 1.0; }
+    data
+}
+
+fn tiny_model(dev: Device, q: Queue) -> TinyModel fails GpuError {
+    // Token t is embedded as the unit vector t.
+    val embed = try Tensor.upload(dev, one_hot_rows(VOCAB, WIDTH, fn(r) => r), [VOCAB, WIDTH]);
+    // Output row v reads position v - 1: token t gives the highest score to t + 1.
+    val out = try Tensor.upload(dev, one_hot_rows(VOCAB, WIDTH, fn(v) => (v + VOCAB - 1) % VOCAB), [VOCAB, WIDTH]);
+    TinyModel {
+        embed: try ops.quantize(q, embed, .Q8_0),       // 8-bit weights, as in real models
+        norm: try Tensor.upload(dev, List<Float32>.filled(1.0, WIDTH), [WIDTH]),
+        out: try ops.quantize(q, out, .Q8_0),
+    }
+}
+
+// Generates `n` tokens after `start`. The decoding step (four operations) is
+// recorded once and replayed for every token: the CPU sends one command per token
+// instead of four launches.
+fn generate(dev: Device, start: Int, n: Int) -> List<Int> fails GpuError {
+    val q = dev.queue();
+    val m = try tiny_model(dev, q);
+    mut token = try Tensor.upload(dev, [Int32(start)], [1]);
+    mut hidden = try Tensor.zeros<Float32>(dev, [1, WIDTH]);
+    mut normed = try Tensor.zeros<Float32>(dev, [1, WIDTH]);
+    mut logits = try Tensor.zeros<Float32>(dev, [1, VOCAB]);
+    mut next = try Tensor.zeros<Int32>(dev, [1]);
+
+    val step = try q.record(fn(rec) {
+        ops.embedding_into(rec, m.embed, token, &hidden);
+        ops.rms_norm_into(rec, hidden, m.norm, 1e-6, &normed);
+        ops.linear_into(rec, normed, m.out, none, &logits);
+        ops.argmax_into(rec, logits, &next);
+        token.copy_from(next);                           // feed the token back in
+    });
+
+    mut tokens: List<Int> = [];
+    for _ in 0..n {
+        q.replay(step);
+        tokens.push(Int((try next.download())[0]));
+    }
+    tokens
+}
+
+fn main() -> () fails Error {
+    val dev = try gpu.best();
+    println("device: {dev.backend():?}");
+    val x: List<Float32> = [3.0, 4.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    println("normalised: {try rms_norm_gpu(dev, x, [1.0, 1.0, 1.0, 1.0], rows: 2)}");
+    println("tokens after 5: {try generate(dev, start: 5, n: 6)}");
+}
+// Output (the first line depends on the machine, e.g. Cuda, Metal, Vulkan):
+// device: Metal
+// normalised: [1.2, 1.6, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+// tokens after 5: [6, 7, 8, 9, 10, 11]
+
+// ---- Tests --------------------------------------------------------------------
+// They run on the CPU. `tsootr test --gpu=all` runs them again on each real GPU.
+
+fn expect_all_close(a: List<Float32>, b: List<Float32>) -> () {
+    expect_eq(a.len(), b.len());
+    for (x, y) in a.iter().zip(b.iter()) { expect_approx(Float(x), Float(y), tol: 1e-4); }
+}
+
+test "the kernel matches the CPU version" for (row: List<Float32>) in gen.list(gen.float(-100.0..100.0).map(fn(x) => Float32(x)), 1..300) {
+    using Gpu = CpuGpu.new() {
+        val w = List<Float32>.filled(0.5, row.len());
+        mut x = row.copy();
+        x.extend(row.copy());                            // two identical rows
+        expect_all_close(try rms_norm_gpu(try gpu.best(), x, w, rows: 2), rms_norm_cpu(x, w, rows: 2));
+    }
+}
+
+test "the result doesn't depend on the subgroup size" {
+    val x = (0..256).map(fn(i) => Float32(i % 17) - 8.0).collect();
+    val w = List<Float32>.filled(1.0, 64);
+    for size in [8, 16, 32, 64] {
+        using Gpu = CpuGpu.new(subgroup: size) {
+            expect_all_close(try rms_norm_gpu(try gpu.best(), x, w, rows: 4), rms_norm_cpu(x, w, rows: 4));
+        }
+    }
+}
+
+test "the custom kernel agrees with ops.rms_norm" {
+    using Gpu = CpuGpu.new() {
+        val dev = try gpu.best();
+        val x = (0..128).map(fn(i) => Float32(i) / 10.0).collect();
+        val w = List<Float32>.filled(2.0, 32);
+        val t = try ops.rms_norm(dev.queue(), try Tensor.upload(dev, x, [4, 32]), try Tensor.upload(dev, w, [32]));
+        expect_all_close(try t.download(), try rms_norm_gpu(dev, x, w, rows: 4));
+    }
+}
+
+test "the tiny model counts, wrapping at the vocabulary size" {
+    using Gpu = CpuGpu.new() {
+        expect_eq(try generate(try gpu.best(), start: 29, n: 5), [30, 31, 0, 1, 2]);
+    }
+}

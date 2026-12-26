@@ -1,0 +1,9 @@
+port = 8080
+# A model directory (model.json and weights.bin), or the small built-in test model.
+model = "builtin:counting"
+
+[limits]
+max_batch = 8
+max_prompt = 2048
+max_tokens = 512
+cache_tokens = 16384

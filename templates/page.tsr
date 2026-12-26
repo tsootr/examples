@@ -1,0 +1,128 @@
+// HTML pages: a small task list served over HTTP.
+//
+// Shows how to build pages with `html"…"` template literals:
+//   - a layout: a component that wraps every page;
+//   - a component with a named slot (`<:footer>`);
+//   - loops and conditions with `:for`, `:if` and `:else`;
+//   - a form with boolean attributes and a computed `class`;
+//   - a handler returning the page, and tests that query the rendered HTML.
+//
+// Every `{value}` is escaped for its position, so a task title containing
+// `<script>` is shown as text, never run.
+// Reference: https://github.com/tsootr/std-docs/blob/main/html.md, https://github.com/tsootr/book/blob/main/14-building-a-web-service.md#html-pages
+
+import std/http.{Server, Router, Response};
+import std/encoding.{url};
+import std/html;
+import std/html.{Html, Url};
+import std/time.{Date};
+
+struct Task {
+    id: Int,
+    title: Str,
+    done: Bool,
+    due: Option<Date>,
+}
+
+// ---- Layout -----------------------------------------------------------------
+
+fn layout(title: Str, children: Html) -> Html => html"""
+    <!DOCTYPE html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <title>{title} · Tasks</title>
+        <link rel="stylesheet" href={url"/static/app.css"}>
+      </head>
+      <body>
+        <main>{children}</main>
+      </body>
+    </html>
+    """;
+
+// ---- Components ---------------------------------------------------------------
+
+// A panel with a title, some content and an optional footer slot.
+fn panel(title: Str, children: Html, footer: Option<Html> = none) -> Html => html"""
+    <section class="panel">
+      <h2>{title}</h2>
+      {children}
+      <footer :if={footer.is_some()}>{footer}</footer>
+    </section>
+    """;
+
+// One row of the list. `class` gets "done" only when the task is done.
+fn task_row(task: Task) -> Html => html"""
+    <li class={["task": true, "done": task.done]}>
+      <form method="post" action={url"/tasks/{task.id}/toggle"}>
+        <input type="checkbox" checked={task.done} onchange="this.form.submit()">
+      </form>
+      <span class="title">{task.title}</span>
+      <time :if={task.due.is_some()}>{task.due?.format("DD MMM")}</time>
+    </li>
+    """;
+
+// ---- Page -------------------------------------------------------------------
+
+fn tasks_page(tasks: List<Task>, can_add: Bool) -> Html {
+    val open = tasks.count(fn(t) => !t.done);
+    layout("My tasks", html"""
+        <.panel title="My tasks">
+          <ul :if={!tasks.is_empty()} class="tasks">
+            <template :for={t in tasks}>{task_row(t)}</template>
+          </ul>
+          <p :else class="empty">Nothing to do. Enjoy your day.</p>
+
+          <:footer>
+            <form method="post" action={url"/tasks"}>
+              <input name="title" required placeholder="New task" disabled={!can_add}>
+              <button disabled={!can_add}>Add</button>
+            </form>
+            <small>{open} open</small>
+          </:footer>
+        </.panel>
+        """)
+}
+
+// ---- HTTP -------------------------------------------------------------------
+
+fn sample_tasks() -> List<Task> => [
+    Task { id: 1, title: "Write the release notes", done: true, due: none },
+    Task { id: 2, title: "Review <script>alert(1)</script>", done: false, due: Date.new(2026, 12, 24) },
+];
+
+fn routes() -> Router => Router.new()
+    .get("/", fn(_) => Response.html(tasks_page(sample_tasks(), can_add: true)));
+
+fn main() -> () fails Error {
+    val server = try Server.bind(":8080");
+    try server.serve(routes());
+}
+
+// ---- Tests ------------------------------------------------------------------
+
+test "done tasks get the done class" {
+    val page = tasks_page(sample_tasks(), can_add: true);
+    expect_eq(page.select("li.done .title").map(fn(e) => e.text()), ["Write the release notes"]);
+}
+
+test "titles are escaped, never run" {
+    val html = tasks_page(sample_tasks(), can_add: true).to_str();
+    expect(html.contains("Review &lt;script&gt;alert(1)&lt;/script&gt;"));
+    expect(!html.contains("<script>alert"));
+}
+
+test "an empty list shows the empty message" {
+    val page = tasks_page([], can_add: true);
+    expect_eq(page.select("p.empty").len(), 1);
+    expect_eq(page.select("ul.tasks").len(), 0);
+}
+
+test "the form is disabled when adding is not allowed" {
+    val page = tasks_page(sample_tasks(), can_add: false);
+    expect(page.select("button").all(fn(b) => b.attr("disabled").is_some()));
+}
+
+test "the page matches its snapshot" {
+    expect_snapshot(tasks_page(sample_tasks(), can_add: true));
+}

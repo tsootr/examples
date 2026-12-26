@@ -1,0 +1,114 @@
+// Archives: a zip export streamed to the browser, and a safe import of uploads.
+//
+// Shows:
+//   - `Response.stream_with` + `archive.writer`: the zip is written while it
+//     is sent, with no temporary file and no full copy in memory;
+//   - `archive.extract_reader` on an upload: unsafe paths are refused, symbolic
+//     links skipped, sizes limited, and the report lists what was skipped;
+//   - tests that build archives in memory, including a hostile one.
+// Reference: https://github.com/tsootr/std-docs/blob/main/archive.md, https://github.com/tsootr/std-docs/blob/main/compress.md
+
+import std/http.{Server, Router, Request, Response, Status, BadRequest};
+import std/archive.{Format, ExtractOptions, ArchiveError};
+import std/fs;
+
+@derive(Error, Problem, Debug)
+enum ApiError {
+    @{ status: 400, msg: "invalid request", source: cause }
+    Request(cause: BadRequest),
+
+    @{ status: 400, msg: "no file in the `bundle` field" }
+    NoFile,
+
+    @{ status: 422, msg: "invalid archive: {cause}", source: cause }
+    Archive(cause: ArchiveError),
+
+    @{ status: 500, msg: "storage error", source: cause, private: [cause] }
+    Storage(cause: FsError),
+}
+
+fn project_dir(id: Int) -> Path => Path.new("data/projects/{id}");
+
+// ---- Export: stream a zip of the project's files ------------------------------
+
+fn export_project(req: Request) -> Response fails ApiError with Fs {
+    val dir = project_dir(try req.param_int("id"));
+    // Listed before the first byte is sent, so a missing project is still a clean error.
+    val files = (try fs.walk(dir)).filter(fn(e) => e.kind == .File).map(fn(e) => e.path);
+    Response.stream_with(content_type: "application/zip", fn[dir, files](mut out) {
+        mut zip = archive.writer(out, .Zip);
+        for path in files {
+            mut file = try File.open(path);
+            val size = (try fs.metadata(path)).size;
+            val name = path.relative_to(dir) ?? continue;
+            try zip.add_reader(name.to_str(), file.reader(), size);
+        }
+        try zip.finish();
+    }).header("Content-Disposition", "attachment; filename=\"project.zip\"")
+}
+
+// ---- Import: extract an uploaded .zip or .tar.gz -------------------------------
+
+@derive(Data)
+struct ImportResult { files: Int, bytes: Int, skipped: List<Str> }
+
+val IMPORT_LIMITS = ExtractOptions { max_total_size: 200_000_000, max_entries: 5_000 };
+
+fn import_bundle(req: Request) -> Response fails ApiError with Fs {
+    val dir = project_dir(try req.param_int("id"));
+    for part in try req.multipart() {
+        if part.name == "bundle" {
+            val report = try archive.extract_reader(part.reader(), into: dir, options: IMPORT_LIMITS);
+            return Response.json(ImportResult {
+                files: report.files,
+                bytes: report.bytes,
+                skipped: report.skipped.map(fn(s) => "{s.path}: {s.reason}"),
+            }, status: Status.Created);
+        }
+    }
+    fail .NoFile
+}
+
+fn routes() -> Router with Fs => Router.new()
+    .get("/projects/:id/export", export_project)
+    .post("/projects/:id/import", import_bundle);
+
+fn main() -> () fails Error {
+    val server = try Server.bind(":8080");
+    try server.serve(routes());
+}
+
+// ---- Tests --------------------------------------------------------------------
+
+fn zip_of(files: Map<Str, Str>) -> Bytes {
+    mut w = archive.writer(io.to_bytes(), .Zip);
+    for (path, content) in files {
+        w.add_file(path, Bytes.from(content)) catch e { panic("{e}") };
+    }
+    (w.finish() catch e { panic("{e}") }).finish()
+}
+
+test "an uploaded archive is extracted into the project" {
+    using Fs = MemFs.new() {
+        val bundle = zip_of(["readme.md": "# Hello", "src/main.tsr": "fn main() -> () {{}}"]);
+        val report = expect_ok(archive.extract_reader(io.from_bytes(bundle), into: project_dir(1)));
+        expect_eq(report.files, 2);
+        expect_eq(expect_ok(fs.read_to_str(project_dir(1) / "src" / "main.tsr")), "fn main() -> () {{}}");
+    }
+}
+
+test "entries that escape the target directory are refused" {
+    mut w = archive.raw_tar_writer(io.to_bytes());
+    expect_ok(w.add_file("../../etc/cron.d/evil", Bytes.from("* * * * * root sh")));
+    val hostile = expect_ok(w.finish()).finish();
+
+    using Fs = MemFs.new() {
+        expect_err(archive.extract_reader(io.from_bytes(hostile), into: project_dir(1)), .UnsafePath(_));
+        expect_eq(fs.files().len(), 0);                  // nothing was written
+    }
+}
+
+test "the writer itself refuses unsafe names" {
+    mut w = archive.writer(io.to_bytes(), .Zip);
+    expect_err(w.add_file("/etc/passwd", Bytes.from("x")), .UnsafePath(_));
+}

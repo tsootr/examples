@@ -1,0 +1,92 @@
+import std/gpu.{CpuGpu};
+import ~/model.{Model};
+
+val GREEDY = Sampling { temperature: 0.0, top_p: 1.0, seed: 0 };
+val LIMITS = Limits { max_batch: 4, max_prompt: 64, max_tokens: 16, cache_tokens: 256 };
+
+/// Sends one job per prompt to a generator running the counting model, and
+/// returns what each job received. The generator stops when the jobs are
+/// done, because the channel is closed after the last one.
+fn generate_all(prompts: List<Bytes>, max_tokens: Int, limits: Limits = LIMITS) -> List<List<Piece>> fails Error {
+    using Gpu = CpuGpu.new() {
+        val model = try Model.counting(try gpu.best());
+        val (jobs, inbox) = channel<Job>(capacity: 8);
+        mut outputs: List<Receiver<Piece>> = [];
+        for p in prompts {
+            val (tx, rx) = channel<Piece>(capacity: max_tokens + 2);
+            try jobs.send(Job { prompt: p.copy(), max_tokens, sampling: GREEDY, out: tx });
+            outputs.push(rx);
+        }
+        jobs.close();
+        try run_generator(model, inbox, limits);
+        mut received: List<List<Piece>> = [];
+        for rx in outputs {
+            mut pieces: List<Piece> = [];
+            for piece in rx { pieces.push(piece); }
+            received.push(pieces);
+        }
+        received
+    }
+}
+
+fn texts(pieces: List<Piece>) -> Str {
+    mut s = "";
+    for p in pieces { if p is .Text(t) { s += t; } }
+    s
+}
+
+test "a job receives its text, then a summary" {
+    val got = try generate_all([b"x"], max_tokens: 5);
+    expect_eq(got[0], [
+        Piece.Text("y"), Piece.Text("z"), Piece.Text("{{"), Piece.Text("|"), Piece.Text("}}"),
+        Piece.Done(Finish { reason: .Length, prompt_tokens: 1, generated_tokens: 5 }),
+    ]);
+}
+
+test "the model can end the text" {
+    // After byte 254 comes byte 255, which is not UTF-8 text, then END.
+    val got = try generate_all([Bytes.from([254])], max_tokens: 5);
+    expect_eq(got[0], [Piece.Text("\u{FFFD}"), Piece.Done(Finish { reason: .End, prompt_tokens: 1, generated_tokens: 1 })]);
+}
+
+test "jobs generated together don't mix" {
+    val got = try generate_all([b"a", b"mn", b"0"], max_tokens: 3);
+    expect_eq(got.map(texts), ["bcd", "opq", "123"]);
+}
+
+test "jobs wait for cache space, then run" {
+    // Each job needs 1 + 6 = 7 tokens of cache, and the cache holds 10.
+    val small = Limits { cache_tokens: 10, ..LIMITS };
+    val got = try generate_all([b"a", b"k", b"u"], max_tokens: 6, limits: small);
+    expect_eq(got.map(texts), ["bcdefg", "lmnopq", "vwxyz{{"]);
+}
+
+test "a client that leaves frees its place" {
+    using Gpu = CpuGpu.new() {
+        val model = try Model.counting(try gpu.best());
+        val (jobs, inbox) = channel<Job>(capacity: 8);
+        val (gone, gone_rx) = channel<Piece>(capacity: 20);
+        drop(gone_rx);                                  // this client has already left
+        try jobs.send(Job { prompt: b"a", max_tokens: 6, sampling: GREEDY, out: gone });
+        val (tx, rx) = channel<Piece>(capacity: 20);
+        try jobs.send(Job { prompt: b"k", max_tokens: 6, sampling: GREEDY, out: tx });
+        jobs.close();
+        // Room for one job at a time: the second runs once the first has stopped.
+        try run_generator(model, inbox, Limits { cache_tokens: 7, ..LIMITS });
+        mut pieces: List<Piece> = [];
+        for p in rx { pieces.push(p); }
+        expect_eq(texts(pieces), "lmnopq");
+    }
+}
+
+test "characters of several bytes are sent whole" {
+    mut d = Utf8Decoder {};
+    expect_eq(d.push(b'a'), some("a"));
+    expect_eq(d.push(0xC3), none);                     // "é" is C3 A9
+    expect_eq(d.push(0xA9), some("é"));
+    expect_eq(d.push(0xF0), none);                     // "🙂" is F0 9F 99 82
+    expect_eq(d.push(0x9F), none);
+    expect_eq(d.push(0x99), none);
+    expect_eq(d.push(0x82), some("🙂"));
+    expect_eq(d.push(0xFF), some("\u{FFFD}"));         // no character starts with FF
+}

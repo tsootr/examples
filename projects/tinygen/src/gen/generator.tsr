@@ -1,0 +1,190 @@
+import std/config;
+import std/gpu.{Queue, GpuError};
+import std/gpu/ops;
+import std/gpu/ops.{Tensor, KvCache, SeqId, SampleParams};
+import ~/model.{Model, END, forward};
+
+/// Limits that protect the GPU's memory and keep waiting times fair.
+@derive(Config, Debug, Plain)
+pub struct Limits {
+    /// Sequences generated together in one step.
+    @config(default: 8) pub max_batch: Int,
+    /// The longest prompt accepted, in bytes.
+    @config(default: 2048) pub max_prompt: Int,
+    /// The most tokens one request may ask for.
+    @config(default: 512) pub max_tokens: Int,
+    /// Tokens the KV cache holds, for every sequence together.
+    @config(default: 16384) pub cache_tokens: Int,
+}
+
+/// One request for text, sent by an HTTP handler to the generator.
+@open
+pub struct Job {
+    prompt: Bytes,
+    max_tokens: Int,
+    sampling: Sampling,
+    /// Where the generated text goes; the handler streams it to the client.
+    out: Sender<Piece>,
+}
+
+/// How the next token is chosen. A temperature of 0 always takes the most
+/// likely token; higher temperatures choose more freely.
+@derive(Plain, Debug)
+@open
+pub struct Sampling {
+    temperature: Float,
+    top_p: Float,
+    seed: Int,
+}
+
+/// What a job sends back: pieces of text, then one `Done`.
+@derive(Eq, Debug)
+pub enum Piece {
+    Text(Str),
+    Done(Finish),
+}
+
+@derive(Data, Eq, Debug)
+@open
+pub struct Finish {
+    reason: StopReason,
+    prompt_tokens: Int,
+    generated_tokens: Int,
+}
+
+@derive(Data, Eq, Debug)
+@data(rename_all: "snake_case")
+pub enum StopReason {
+    /// The job's `max_tokens` were generated.
+    Length,
+    /// The model chose to end the text.
+    End,
+}
+
+/// A job being generated.
+struct Active {
+    job: Job,
+    seq: SeqId,
+    /// The cache space set aside for it: its prompt and every token it may generate.
+    need: Int,
+    /// The token to feed in at the next step.
+    next: Int32,
+    generated: Int,
+    text: Utf8Decoder,
+    done: Bool,
+}
+
+impl Active {
+    /// The sampling settings for the next token. The seed changes at each
+    /// token, and the same job and seed always give the same text.
+    fn sampling(self) -> Sampling =>
+        Sampling { seed: self.job.sampling.seed + self.generated, ..self.job.sampling };
+
+    /// Takes the token the model chose, and sends the text it completes.
+    fn accept(mut self, token: Int32) -> () {
+        if token == END {
+            self.finish(.End);
+            return;
+        }
+        self.generated += 1;
+        self.next = token;
+        if self.text.push(Byte(token)) is some(piece) {
+            // A failed send means the client went away: stop generating for it.
+            self.job.out.send(.Text(piece)) catch { _ => { self.done = true; return; } };
+        }
+        if self.generated == self.job.max_tokens {
+            self.finish(.Length);
+        }
+    }
+
+    fn finish(mut self, reason: StopReason) -> () {
+        val summary = Finish { reason, prompt_tokens: self.job.prompt.len(), generated_tokens: self.generated };
+        self.job.out.send(.Done(summary)) catch { _ => () };
+        self.done = true;
+    }
+}
+
+/// Generates the jobs that arrive on `inbox`, several at a time, until the
+/// channel is closed. It is the only code that uses the GPU, so it decides
+/// alone how its memory is shared.
+pub fn run_generator(model: Model, inbox: Receiver<Job>, limits: Limits) -> () fails GpuError {
+    val q = model.device.queue();
+    mut cache = try model.new_cache(limits.cache_tokens);
+    mut waiting: List<Job> = [];
+    mut active: List<Active> = [];
+    mut reserved = 0;                       // cache tokens set aside for the active jobs
+    loop {
+        // With nothing to do, wait for a job. A closed channel means the server is stopping.
+        if active.is_empty() && waiting.is_empty() {
+            guard inbox.recv() is some(job) else { return; }
+            waiting.push(job);
+        }
+        while waiting.len() < limits.max_batch && inbox.try_recv() is some(job) {
+            waiting.push(job);
+        }
+
+        // Start waiting jobs, oldest first, while the batch and the cache have room.
+        while active.len() < limits.max_batch && !waiting.is_empty() {
+            val need = waiting[0].prompt.len() + waiting[0].max_tokens;
+            guard reserved + need <= limits.cache_tokens else { break; }
+            reserved += need;
+            active.push(try start(model, q, &cache, waiting.remove(0), need));
+        }
+        reserved -= release_finished(&active, &cache);
+        if active.is_empty() { continue; }
+
+        // One step: each active job gets its next token.
+        val logits = try forward(model, q, &cache, active.map(fn(a) => a.next), active.map(fn(a) => a.seq));
+        val tokens = try choose(q, logits, active.map(fn(a) => a.sampling()));
+        mut i = 0;
+        for mut a in active {
+            a.accept(tokens[i]);
+            i += 1;
+        }
+        reserved -= release_finished(&active, &cache);
+    }
+}
+
+/// Reads a job's prompt into the cache and chooses its first token.
+fn start(model: Model, q: Queue, mut cache: KvCache, own job: Job, need: Int) -> Active fails GpuError {
+    val seq = try cache.add_sequence();
+    val prompt: List<Int32> = job.prompt.iter().map(fn(b) => Int32(b)).collect();
+    val logits = try forward(model, q, &cache, prompt, [seq]);
+    mut a = Active { job, seq, need, next: 0, generated: 0, text: Utf8Decoder {}, done: false };
+    val first = try choose(q, logits, [a.sampling()]);
+    a.accept(first[0]);
+    a
+}
+
+/// Removes the finished jobs and gives their cache pages back. Returns the
+/// cache space they had set aside.
+fn release_finished(mut active: List<Active>, mut cache: KvCache) -> Int {
+    mut freed = 0;
+    for a in active {
+        if a.done {
+            cache.remove(a.seq);
+            freed += a.need;
+        }
+    }
+    active.retain(fn(a) => !a.done);
+    freed
+}
+
+/// The next token of each row of `logits`, with each job's own settings.
+fn choose(q: Queue, logits: Tensor<Float32>, sampling: List<Sampling>) -> List<Int32> fails GpuError {
+    mut picked: List<Tensor<Int32>> = [];
+    for (i, s) in sampling.enumerate() {
+        val row = logits.slice(0, i..i + 1);
+        picked.push(if s.temperature == 0.0 {
+            try ops.argmax(q, row)
+        } else {
+            try ops.sample(q, row, SampleParams { temperature: s.temperature, top_p: s.top_p }, seed: s.seed)
+        });
+    }
+    // The first download waits for the GPU; the others find their results ready.
+    mut tokens: List<Int32> = [];
+    for t in picked {
+        tokens.push((try t.download())[0]);
+    }
+    tokens
+}

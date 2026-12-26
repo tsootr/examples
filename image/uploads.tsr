@@ -1,0 +1,143 @@
+// Images: an avatar upload endpoint.
+//
+// Shows how to handle user images safely with `std/image`:
+//   - read a multipart upload with a size limit;
+//   - check it with `image.probe` (header only) before decoding anything;
+//   - fix the orientation of phone photos with `auto_orient`;
+//   - produce several sizes in WebP plus a JPEG fallback;
+//   - remove location and camera data (the default when encoding);
+//   - limit how many images are processed at once with a `Semaphore`;
+//   - test with images built in code, without fixture files.
+// Reference: https://github.com/tsootr/std-docs/blob/main/image.md
+
+import std/http.{Server, Router, Request, Response, Status, BadRequest};
+import std/image.{Image, Fit, Output, Color, ImageError, Format};
+import std/sync.{Semaphore};
+import std/fs;
+
+val MAX_UPLOAD = 15_000_000;                   // bytes
+val MAX_SIDE = 8_000;                          // pixels
+val WIDTHS = [64, 256, 512];
+
+@derive(Error, Problem, Debug)
+enum UploadError {
+    @{ status: 400, msg: "no file in the `avatar` field" }
+    NoFile,
+
+    @{ status: 415, msg: "{format:?} images are not accepted" }
+    WrongFormat(format: Format),
+
+    @{ status: 422, msg: "the image is {width}×{height}; the maximum is 8000 pixels per side" }
+    TooBig(width: Int, height: Int),
+
+    @{ status: 422, msg: "not a valid image", source: cause }
+    Image(cause: ImageError),
+
+    @{ status: 400, msg: "invalid upload", source: cause }
+    Request(cause: BadRequest),
+
+    @{ status: 500, msg: "could not store the image", source: cause, private: [cause] }
+    Storage(cause: FsError),
+}
+
+// ---- Image processing: pure, no capability ------------------------------------
+
+struct Variant {
+    file_name: Str,
+    bytes: Bytes,
+}
+
+fn check(upload: Bytes) -> () fails UploadError {
+    val info = try image.probe(upload);           // reads the header only
+    guard info.format in [Format.Jpeg, Format.Png, Format.WebP] else {
+        fail .WrongFormat(info.format);
+    }
+    guard info.width <= MAX_SIDE && info.height <= MAX_SIDE else {
+        fail .TooBig(info.width, info.height);
+    }
+}
+
+fn variants(upload: Bytes) -> List<Variant> fails ImageError {
+    val img = (try image.decode(upload)).auto_orient();
+    mut out = WIDTHS.map(fn(w) => Variant {
+        file_name: "{w}.webp",
+        bytes: img.resize(.Cover(w, w)).encode(.WebP(quality: 80)),
+    });
+    out.push(Variant {                            // for clients without WebP support
+        file_name: "256.jpg",
+        bytes: img.resize(.Cover(256, 256)).encode(.Jpeg(quality: 82)),
+    });
+    out
+}
+
+// ---- HTTP ---------------------------------------------------------------------
+
+fn upload_avatar(req: Request, work: Semaphore) -> Response fails UploadError with Fs {
+    val user_id = try req.param_int("id");
+    mut upload: Option<Bytes> = none;
+    for part in try req.multipart() {
+        if part.name == "avatar" {
+            upload = some(try part.bytes(max: MAX_UPLOAD));
+        }
+    }
+    val bytes = upload ?? fail .NoFile;
+
+    try check(bytes);
+    val files = try work.acquire(fn() => try variants(bytes));   // at most N images decoded at once
+
+    val dir = Path.new("data/avatars/{user_id}");
+    try fs.create_dir_all(dir);
+    for v in files {
+        try fs.write_atomic(dir / v.file_name, v.bytes);
+    }
+    Response.json(["sizes": WIDTHS], status: Status.Created)
+}
+
+fn routes(work: Semaphore) -> Router with Fs => Router.new()
+    .post("/users/:id/avatar", fn[work](req) => try upload_avatar(req, work.copy()))
+    .static_files("/avatars", "data/avatars");
+
+fn main() -> () fails Error {
+    val work = Semaphore.new(permits: 4);         // about one per core
+    val server = try Server.bind(":8080");
+    try server.serve(routes(work));
+}
+
+// ---- Tests --------------------------------------------------------------------
+
+fn photo(width: Int, height: Int) -> Bytes =>
+    Image.new(width, height, Color.hex("#3366cc") ?? Color.BLACK).encode(.Jpeg());
+
+test "every size is produced, square" {
+    val files = expect_ok(variants(photo(1200, 800)));
+    expect_eq(files.map(fn(v) => v.file_name), ["64.webp", "256.webp", "512.webp", "256.jpg"]);
+    for v in files {
+        val info = expect_ok(image.probe(v.bytes));
+        expect_eq(info.width, info.height);
+    }
+}
+
+test "small images are not enlarged" {
+    val files = expect_ok(variants(photo(100, 100)));
+    val largest = expect_ok(image.probe(files[2].bytes));
+    expect_eq(largest.width, 100);
+}
+
+test "colours survive the conversion" {
+    val files = expect_ok(variants(photo(600, 600)));
+    val small = expect_ok(image.decode(files[0].bytes));
+    val expected = Image.new(64, 64, Color.hex("#3366cc") ?? Color.BLACK);
+    expect_image_eq(small, expected, tolerance: 0.02);
+}
+
+test "oversized and non-image uploads are rejected" {
+    expect_err(check(photo(9_000, 10)), .TooBig(9_000, 10));
+    expect_err(check(Bytes.from("hello")), .Image(_));
+}
+
+test "location data is removed" {
+    val files = expect_ok(variants(photo(300, 300)));
+    for v in files {
+        expect_none(expect_ok(image.metadata(v.bytes)).gps);
+    }
+}

@@ -1,0 +1,67 @@
+import std/http.{TestClient, Status};
+import std/sql/sqlite;
+import std/testing.{FakeClock, MemFs, SeededRand, CaptureLog};
+import ~/links.{SqlLinks, LinkStore};
+
+val KEY = "test-key";
+
+fn test_config() -> WebConfig => WebConfig { public_url: "https://sho.rt", api_key: KEY };
+
+/// Runs `f` with a client for the whole service, on an empty in-memory database.
+/// The router takes the capabilities of the `using` it is created in, so `f` needs none.
+fn with_service(f: fn(TestClient) -> () fails Error) -> () fails Error {
+    using Fs = MemFs.new(), Log = CaptureLog.new() {
+        val store = try SqlLinks.open(try sqlite.open(":memory:"));
+        using LinkStore = store, Clock = FakeClock.at("2026-03-01T09:30:00Z"), Rand = SeededRand.new(1) {
+            try f(TestClient.new(routes(test_config())));
+        }
+    }
+}
+
+test "a short link redirects and counts visits" {
+    try with_service(fn(app) => {
+        val api = app.with_header("Authorization", "Bearer {KEY}");
+        val created = api.post("/api/links", json: ["url": "https://example.com/a", "code": "demo"]);
+        expect_eq(created.status, Status.Created);
+        expect_eq(created.json()["short_url"].as_str(), some("https://sho.rt/demo"));
+
+        val visit = app.get("/demo");
+        expect_eq(visit.status, Status.Found);
+        expect_eq(visit.headers.get("Location"), some("https://example.com/a"));
+        _ = app.get("/demo");
+        expect_eq(api.get("/api/links/demo").json()["visits"].as_int(), some(2));
+    });
+}
+
+test "errors are problem responses" {
+    try with_service(fn(app) => {
+        val api = app.with_header("Authorization", "Bearer {KEY}");
+        val missing = app.get("/nothing");
+        expect_eq(missing.status, Status.NotFound);
+        expect_eq(missing.json()["code"].as_str(), some("not_found"));
+
+        expect_eq(api.post("/api/links", json: ["url": "javascript:alert(1)"]).status, Status.UnprocessableEntity);
+        _ = api.post("/api/links", json: ["url": "https://example.com", "code": "taken"]);
+        expect_eq(api.post("/api/links", json: ["url": "https://example.com", "code": "taken"]).status, Status.Conflict);
+        expect_eq(api.post("/api/links", json: ["link": "https://example.com"]).status, Status.BadRequest);
+    });
+}
+
+test "the API needs the key, following links doesn't" {
+    try with_service(fn(app) => {
+        expect_eq(app.post("/api/links", json: ["url": "https://example.com"]).status, Status.Unauthorized);
+        val wrong = app.with_header("Authorization", "Bearer guess");
+        expect_eq(wrong.get("/api/links/demo").status, Status.Unauthorized);
+        expect_eq(app.get("/health").text(), "ok");
+    });
+}
+
+test "deleting a link" {
+    try with_service(fn(app) => {
+        val api = app.with_header("Authorization", "Bearer {KEY}");
+        _ = api.post("/api/links", json: ["url": "https://example.com", "code": "gone"]);
+        expect_eq(api.delete("/api/links/gone").status, Status.NoContent);
+        expect_eq(app.get("/gone").status, Status.NotFound);
+        expect_eq(api.delete("/api/links/gone").status, Status.NotFound);
+    });
+}

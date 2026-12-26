@@ -1,0 +1,83 @@
+import std/http;
+import std/http.{Router, Request, Response, Status, Next, Middleware, BadRequest};
+import std/crypto;
+import ~/links;
+import ~/links.{Link, LinkStore, NewLink, LinkError};
+
+/// What the web layer needs to know from the configuration.
+@open
+pub struct WebConfig {
+    /// The address clients use, such as `https://sho.rt`; short URLs start with it.
+    public_url: Str,
+    /// The key that `/api` requests must send.
+    api_key: Str,
+}
+
+/// A link as the API returns it.
+@derive(Data, Debug)
+pub struct LinkView {
+    code: Str,
+    url: Str,
+    short_url: Str,
+    visits: Int,
+    created_at: Time,
+}
+
+fn view(own link: Link, base: Str) -> LinkView {
+    LinkView {
+        short_url: "{base}/{link.code}",
+        code: link.code,
+        url: link.url,
+        visits: link.visits,
+        created_at: link.created_at,
+    }
+}
+
+pub fn routes(cfg: WebConfig) -> Router with LinkStore, Clock, Rand {
+    Router.new()
+        .get("/health", fn(_) => "ok")
+        .get("/:code", follow)
+        .group("/api", fn(r) => r
+            .use(require_api_key(cfg.api_key))
+            .post("/links", fn[base = cfg.public_url](req) => try create_link(req, base))
+            .get("/links/:code", fn[base = cfg.public_url](req) => try link_info(req, base))
+            .delete("/links/:code", delete_link))
+        .use(http.middleware.request_id())
+        .use(http.middleware.access_log())
+}
+
+/// `GET /{code}`: counts the visit and sends the browser on.
+fn follow(req: Request) -> Response fails LinkError, BadRequest with LinkStore {
+    val url = try LinkStore.visit(try req.param("code"));
+    // 302, not 301: browsers keep a 301 and stop asking, so later visits wouldn't be counted.
+    Response.redirect(url, status: Status.Found)
+}
+
+/// `POST /api/links`
+fn create_link(req: Request, base: Str) -> Response fails LinkError, BadRequest with LinkStore, Clock, Rand {
+    val link = try links.create(try req.json<NewLink>());
+    Response.json(view(link, base), status: Status.Created)
+}
+
+/// `GET /api/links/{code}`
+fn link_info(req: Request, base: Str) -> LinkView fails LinkError, BadRequest with LinkStore {
+    view(try LinkStore.get(try req.param("code")), base)
+}
+
+/// `DELETE /api/links/{code}`: answers `204 No Content`.
+fn delete_link(req: Request) -> () fails LinkError, BadRequest with LinkStore {
+    try LinkStore.delete(try req.param("code"))
+}
+
+/// Requests must carry `Authorization: Bearer <key>`.
+fn require_api_key(own key: Str) -> Middleware {
+    val expected = Bytes.from("Bearer {key}");
+    fn(req: Request, next: Next) => {
+        val given = Bytes.from(req.header("Authorization") ?? "");
+        // Compares in constant time, so response times don't reveal how much of the key was right.
+        guard crypto.equal(given, expected) else {
+            return Response.problem(Status.Unauthorized, "missing or wrong API key");
+        }
+        next.run(req)
+    }
+}

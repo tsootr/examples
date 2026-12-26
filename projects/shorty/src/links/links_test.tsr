@@ -1,0 +1,71 @@
+import std/sql/sqlite;
+import std/testing.{FakeClock, MemFs, SeededRand, CaptureLog};
+
+/// A store on an empty in-memory database, with the migrations applied.
+/// The database keeps the `Fs` it was opened with, so callers don't need one.
+fn memory_store() -> SqlLinks fails Error {
+    using Fs = MemFs.new(), Log = CaptureLog.new() {
+        try SqlLinks.open(try sqlite.open(":memory:"))
+    }
+}
+
+test "a link keeps the code it was given" {
+    using LinkStore = try memory_store(), Clock = FakeClock.at("2026-03-01T09:30:00Z"), Rand = SeededRand.new(1) {
+        val link = try create(NewLink { url: "https://example.com/docs", code: some("docs") });
+        expect_eq(link.code, "docs");
+        expect_eq(link.visits, 0);
+        expect_eq(try LinkStore.get("docs"), link);
+    }
+}
+
+test "a code can only be used once" {
+    using LinkStore = try memory_store(), Clock = FakeClock.at("2026-03-01T09:30:00Z"), Rand = SeededRand.new(1) {
+        _ = try create(NewLink { url: "https://example.com/a", code: some("same") });
+        expect_err(create(NewLink { url: "https://example.com/b", code: some("same") }), .Taken(..));
+    }
+}
+
+test "visits are counted" {
+    using LinkStore = try memory_store(), Clock = FakeClock.at("2026-03-01T09:30:00Z"), Rand = SeededRand.new(1) {
+        _ = try create(NewLink { url: "https://example.com/a", code: some("count") });
+        expect_eq(try LinkStore.visit("count"), "https://example.com/a");
+        _ = try LinkStore.visit("count");
+        expect_eq((try LinkStore.get("count")).visits, 2);
+        expect_err(LinkStore.visit("nope"), .NotFound(..));
+    }
+}
+
+test "random codes have 7 unambiguous characters" {
+    using LinkStore = try memory_store(), Clock = FakeClock.at("2026-03-01T09:30:00Z"), Rand = SeededRand.new(1) {
+        for _ in 0..100 {
+            val link = try create(NewLink { url: "https://example.com" });
+            expect_eq(link.code.chars().count(), 7);
+            expect(!link.code.chars().any(fn(c) => c in ['0', 'O', '1', 'l', 'I']));
+        }
+    }
+}
+
+test "a random code that is taken is replaced by another" {
+    // The same seed gives the same first code: take it before `create` does.
+    mut first = "";
+    using Rand = SeededRand.new(7) { first = random_code(); }
+    using LinkStore = try memory_store(), Clock = FakeClock.at("2026-03-01T09:30:00Z"), Rand = SeededRand.new(7) {
+        _ = try LinkStore.insert(first, "https://example.com/a", Time.now());
+        val link = try create(NewLink { url: "https://example.com/b" });
+        expect(link.code != first);
+    }
+}
+
+test "only http and https links are accepted" {
+    for url in ["javascript:alert(1)", "/relative/path", "ftp://example.com/file", "not a url"] {
+        expect_err(check_url(url), .Invalid(..));
+    }
+    expect_ok(check_url("https://example.com/a?b=c#d"));
+}
+
+test "codes are checked" {
+    for code in ["abc", "has space", "émoji", "api", "x".repeat(33)] {
+        expect_err(check_code(code), .Invalid(..));
+    }
+    expect_ok(check_code("release-notes_2026"));
+}

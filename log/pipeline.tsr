@@ -1,0 +1,167 @@
+// A logging setup with sinks, formatters and processors: `std/log`.
+//
+// Every log entry becomes a *record* that goes through a pipeline:
+//   1. processors, in order, which can add fields or drop the record;
+//   2. every sink whose minimum level and filter accept the record;
+//   3. the sink's formatter, which turns the record into a line of text or JSON.
+//
+// Shows:
+//   - a JSON log file for everything from `Info` up;
+//   - readable lines on stderr for warnings and errors only;
+//   - a processor that adds the program's version to every record;
+//   - a processor that drops the noisy records of health checks;
+//   - a custom sink that writes each distinct error once to an alerts file;
+//   - tests that check the exact file contents under `MemFs` and `FakeClock`,
+//     the escaping of newlines (a user can't forge a log line), and what the
+//     whole pipeline lets through, with `CaptureLog` used as a sink.
+// Reference: https://github.com/tsootr/std-docs/blob/main/log.md
+
+import std/log.{Logger, Record, Field, Level, Sink, Processor, Keep, LogError};
+import std/log.{FileSink, StderrSink, JsonFormatter, LineFormatter};
+
+val VERSION = "1.4.0";
+
+// ---- Processors -----------------------------------------------------------------
+
+// Adds `version` to every record, so logs from two releases can be told apart.
+struct VersionProcessor { version: Str }
+
+impl Processor for VersionProcessor {
+    fn process(self, mut rec: Record) -> Keep {
+        rec.fields["version"] = Field.Str(self.version);
+        .Keep
+    }
+}
+
+// Load balancers call `/health` every few seconds; those records are only noise.
+struct DropHealthChecks;
+
+impl Processor for DropHealthChecks {
+    fn process(self, mut rec: Record) -> Keep {
+        if rec.fields["path"] == some(Field.Str("/health")) { .Drop } else { .Keep }
+    }
+}
+
+// ---- A custom sink ----------------------------------------------------------------
+
+// Appends each distinct error message once to a small file that a person reads.
+// It writes with `fs.append`: `fs` is the prelude's alias for the `Fs` capability,
+// like `log` for `Log`. `Sink.write` doesn't mention `Fs`, so the `impl` does:
+// creating an `AlertSink` needs `Fs`, and the sink keeps it for its `write`.
+struct AlertSink { path: Path, seen: Set<Str> }
+
+impl AlertSink {
+    fn new(path: Path) -> AlertSink with Fs => AlertSink { path, seen: Set.new() };
+}
+
+impl Sink for AlertSink with Fs {
+    fn write(mut self, rec: Record) -> () fails LogError {
+        if !self.seen.insert(rec.msg) { return; }      // already reported
+        try fs.append(self.path, "{rec.time} {rec.msg}\n".to_bytes());
+    }
+}
+
+// ---- The setup ----------------------------------------------------------------------
+
+// Used by `main` and by the tests, so the tests check the real configuration.
+fn app_logger() -> Logger with Fs, Clock, Stdio =>
+    Logger.new()
+        .process(DropHealthChecks)
+        .process(VersionProcessor { version: VERSION })
+        .sink(FileSink.new("logs/app.log", format: JsonFormatter.new()), level: .Info)
+        .sink(StderrSink.new(format: LineFormatter.new(color: .Auto)), level: .Warn)
+        .sink(AlertSink.new("logs/alerts.txt"), level: .Error);
+
+// `log` is the prelude's lowercase alias for the `Log` capability: no import is needed,
+// and `log.info(…)` is `Log.info(…)`. `with Log` is what allows calling it here.
+fn handle(path: Str, user: Str) -> () with Log {
+    log.info("request", ["path": path, "user": user]);
+    if path == "/admin" {
+        log.warn("access denied", ["path": path, "user": user]);
+    }
+    if path == "/report" {
+        log.error("report service unavailable", ["path": path]);
+    }
+}
+
+fn main() -> () fails Error {
+    using Log = app_logger() {
+        handle("/health", "lb");
+        handle("/orders", "ann");
+        handle("/admin", "bob");
+        handle("/report", "ann");
+        handle("/report", "bob");
+        log.flush();
+    }
+    val lines = try fs.read_to_str("logs/app.log");
+    val alerts = try fs.read_to_str("logs/alerts.txt");
+    println("{lines.lines().len()} lines in logs/app.log");
+    println("{alerts.lines().len()} line in logs/alerts.txt");
+}
+// Output (on a first run):
+// 7 lines in logs/app.log
+// 1 line in logs/alerts.txt
+//
+// Stderr also shows the warning and the two errors as readable lines.
+// (The health check is dropped; each other request logs `request`, plus one
+// warning or error for /admin and /report.)
+
+// ---- Tests --------------------------------------------------------------------
+
+test "the JSON file has one exact line per record" {
+    using Fs = MemFs.new(), Clock = FakeClock.at("2026-03-01T09:30:00Z"), Stdio = CaptureStdio.new() {
+        using Log = app_logger() {
+            handle("/orders", "ann");
+            log.debug("cache miss", ["key": "p:1"]);       // below Info: not in the file
+        }
+        expect_eq(
+            try fs.read_to_str("logs/app.log"),
+            r"""{"time":"2026-03-01T09:30:00.000Z","level":"info","msg":"request","path":"/orders","user":"ann","version":"1.4.0"}""" + "\n",
+        );
+    }
+}
+
+test "stderr gets warnings as single, escaped lines" {
+    val stdio = CaptureStdio.new();
+    using Fs = MemFs.new(), Clock = FakeClock.at("2026-03-01T09:30:00Z"), Stdio = stdio.copy() {
+        using Log = app_logger() {
+            // A user name typed into a form, trying to add a fake line to the log.
+            handle("/admin", "bob\n2026-03-01T09:30:01.000Z ERROR  disk full");
+        }
+    }
+    // CaptureStdio is not a terminal, so `.Auto` writes no colors.
+    expect_eq(
+        stdio.stderr(),
+        "2026-03-01T09:30:00.000Z WARN  access denied path=/admin user=\"bob\\n2026-03-01T09:30:01.000Z ERROR  disk full\" version=1.4.0\n",
+    );
+}
+
+test "each distinct error is written once to the alerts file" {
+    using Fs = MemFs.new(), Clock = FakeClock.at("2026-03-01T09:30:00Z"), Stdio = CaptureStdio.new() {
+        using Log = app_logger() {
+            handle("/report", "ann");
+            handle("/report", "bob");
+        }
+        expect_eq(try fs.read_to_str("logs/alerts.txt"),
+                  "2026-03-01T09:30:00Z report service unavailable\n");
+    }
+}
+
+test "health checks reach no sink" {
+    val seen = CaptureLog.new();
+    using Fs = MemFs.new(), Clock = FakeClock.epoch(), Stdio = CaptureStdio.new() {
+        using Log = app_logger().sink(seen.copy()) {
+            handle("/health", "lb");
+            handle("/orders", "ann");
+        }
+    }
+    expect_eq(seen.records().len(), 1);
+    expect_eq(seen.records()[0].fields["path"], some(Field.Str("/orders")));
+    expect_eq(seen.records()[0].fields["version"], some(Field.Str("1.4.0")));
+}
+
+test "the version processor adds a field" {
+    mut rec = Record.new(.Info, "started");
+    expect_eq(VersionProcessor { version: "9.9.9" }.process(&rec), .Keep);
+    expect_eq(rec.fields["version"], some(Field.Str("9.9.9")));
+}

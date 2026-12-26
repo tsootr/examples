@@ -1,0 +1,54 @@
+import std/gpu.{Device, Queue, GpuError};
+import std/gpu/ops;
+import std/gpu/ops.{Tensor, QTensor};
+
+impl Model {
+    /// A model made by hand, whose most likely next token is always the one
+    /// after the last: after "a" it writes "bcd…", and after byte 255 it ends
+    /// the text. It has the shape of a real model, so every operation runs,
+    /// but the outputs of its attention and feed-forward parts are zero.
+    /// For tests, and for trying the service with `model = "builtin:counting"`.
+    pub fn counting(own device: Device) -> Model fails GpuError {
+        val c = ModelConfig { vocab: 257, dim: 320, layers: 2, heads: 4, kv_heads: 4, head_dim: 80, ffn_dim: 640 };
+        val q = device.queue();
+        // Token t is represented by the unit vector t, and output row v reads
+        // position v - 1, so token t gives the highest score to t + 1.
+        val embed = try Tensor.upload(device, one_hot(c.vocab, c.dim, fn(r) => r), [c.vocab, c.dim]);
+        val output = try Tensor.upload(device, one_hot(c.vocab, c.dim, fn(v) => (v + c.vocab - 1) % c.vocab), [c.vocab, c.dim]);
+        mut layers: List<Layer> = [];
+        for _ in 0..c.layers {
+            layers.push(Layer {
+                attn_norm: try ones(device, c.dim),
+                wq: try zeros(device, q, c.dim, c.dim),
+                wk: try zeros(device, q, c.dim, c.dim),
+                wv: try zeros(device, q, c.dim, c.dim),
+                wo: try zeros(device, q, c.dim, c.dim),
+                ffn_norm: try ones(device, c.dim),
+                w_gate: try zeros(device, q, c.ffn_dim, c.dim),
+                w_up: try zeros(device, q, c.ffn_dim, c.dim),
+                w_down: try zeros(device, q, c.dim, c.ffn_dim),
+            });
+        }
+        Model {
+            embed: try ops.quantize(q, embed, .Q8_0),
+            output: try ops.quantize(q, output, .Q8_0),
+            final_norm: try ones(device, c.dim),
+            layers,
+            config: c,
+            device,
+        }
+    }
+}
+
+/// A `rows × cols` matrix with a single 1.0 per row, at column `col(row)`.
+fn one_hot(rows: Int, cols: Int, col: fn(Int) -> Int) -> List<Float32> {
+    mut data = List<Float32>.filled(0.0, rows * cols);
+    for r in 0..rows { data[r * cols + col(r)] = 1.0; }
+    data
+}
+
+fn ones(device: Device, n: Int) -> Tensor<Float32> fails GpuError =>
+    try Tensor.upload(device, List<Float32>.filled(1.0, n), [n]);
+
+fn zeros(device: Device, q: Queue, rows: Int, cols: Int) -> QTensor fails GpuError =>
+    try ops.quantize(q, try Tensor.zeros<Float32>(device, [rows, cols]), .Q8_0);

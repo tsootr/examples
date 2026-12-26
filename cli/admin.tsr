@@ -1,0 +1,278 @@
+// Admin commands: one binary that runs the web service and also does
+// maintenance from the terminal.
+//
+// Many web services need small commands for low-level work that has no page
+// in the web interface: creating the first administrator, disabling an
+// account, recomputing data after a bug fix. Putting them in the same binary
+// means they use the same configuration, the same database code and the same
+// tests as the service.
+//
+// Shows:
+//   - subcommands and arguments with `@derive(Cli)`, including a group
+//     (`admin user create`), and the service configuration flattened into it;
+//   - `cli.parse_or_exit` in `main`: `--help`, `--version`, exit code 2 on
+//     wrong arguments;
+//   - a confirmation and a password prompt, skipped with `--yes`, that fail
+//     instead of hanging when run from a script;
+//   - a table that becomes tab-separated text when piped;
+//   - a progress bar on a long backfill;
+//   - tests with `cli.parse_from`, `CaptureStdio` pretending to be a terminal,
+//     and a fake repository.
+//
+// Reference: https://github.com/tsootr/std-docs/blob/main/cli.md, https://github.com/tsootr/std-docs/blob/main/term.md
+
+import std/cli;
+import std/term;
+import std/term.{Table, ProgressBar, prompt};
+import std/config;
+import std/crypto.{password};
+import std/http.{Server, Router, Response, Status};
+import std/sql;
+import std/sql.{Db};
+import std/sql/postgres;
+
+// ---- The command line -----------------------------------------------------------
+
+@derive(Config, Debug)
+struct AppConfig {
+    @config(env: "DATABASE_URL", secret) database_url: Str,
+}
+
+/// Shop: the web shop and its admin commands.
+@derive(Cli, Eq, Debug)
+@cli(version: "1.4.0")
+enum Command {
+    /// Run the HTTP server.
+    Serve(ServeArgs),
+    /// Manage user accounts.
+    User(UserCommand),
+    /// Recompute order totals that were stored without tax.
+    BackfillTotals,
+}
+
+@derive(Cli, Eq, Debug)
+struct ServeArgs {
+    /// Port to listen on.
+    @cli(short: 'p', env: "PORT") port: Int = 8080,
+}
+
+@derive(Cli, Eq, Debug)
+enum UserCommand {
+    /// Create an account.
+    Create(CreateUser),
+    /// List every account.
+    List,
+    /// Disable an account; its data is kept.
+    Disable(@cli(positional) email: Str),
+}
+
+@derive(Cli, Eq, Debug)
+struct CreateUser {
+    /// Email address of the new user.
+    @cli(positional) email: Str,
+    /// Give the account administrator rights.
+    admin: Bool = false,
+    /// Don't ask for confirmation.
+    @cli(short: 'y') yes: Bool = false,
+}
+
+@derive(Cli, Debug)
+struct Args {
+    @cli(flatten) config: AppConfig,
+    @cli(flatten) command: Command,
+}
+
+// ---- What the commands work on ----------------------------------------------------
+
+@derive(Data, Row, Eq, Debug)
+struct User {
+    id: Int,
+    email: Str,
+    admin: Bool,
+    disabled: Bool,
+}
+
+@derive(Fake)
+capability trait Users {
+    fn insert(self, email: Str, admin: Bool, hash: PasswordHash) -> User fails AdminError;
+    fn all(self) -> List<User> fails AdminError;
+    fn disable(self, email: Str) -> () fails AdminError;
+    fn orders_missing_tax(self) -> List<Int> fails AdminError;
+    fn recompute_total(self, order_id: Int) -> () fails AdminError;
+}
+
+@derive(Error, Debug)
+enum AdminError {
+    @{ msg: "no user with email {email}" }
+    UnknownUser(email: Str),
+
+    @{ msg: "{cause}", source: cause }
+    Prompt(cause: PromptError),
+
+    @{ msg: "database error: {cause}", source: cause }
+    Db(cause: sql.Error),
+}
+
+// ---- The commands -----------------------------------------------------------------
+
+fn create_user(c: CreateUser) -> () fails AdminError with Users, Stdio, Rand {
+    if c.admin && !c.yes {
+        if !try prompt.confirm("Give {c.email} administrator rights?", default: false) {
+            term.println("Nothing was changed.");
+            return;
+        }
+    }
+    val initial = try prompt.password("Initial password",
+        validate: fn(p) => p.len() >= 12, hint: "at least 12 characters");
+    val user = try Users.insert(c.email, c.admin, password.hash(initial.reveal()));
+    val role = if user.admin { "administrator".yellow() } else { "user".styled() };
+    term.println(term"{"✓".green()} created {user.email.bold()} as {role} {"(id {user.id})".dim()}");
+}
+
+fn list_users() -> () fails AdminError with Users, Stdio {
+    mut t = Table.new(["ID", "Email", "Role", "Status"]).align(0, .Right);
+    for u in try Users.all() {
+        t.row([
+            u.id.to_str(),
+            u.email,
+            if u.admin { "admin" } else { "user" },
+            if u.disabled { "disabled" } else { "active" },
+        ]);
+    }
+    term.print_table(t);
+}
+
+fn backfill_totals() -> () fails AdminError with Users, Stdio, Clock {
+    val orders = try Users.orders_missing_tax();
+    mut bar = ProgressBar.new(orders.len(), label: "Recomputing totals");
+    for id in orders {
+        try Users.recompute_total(id);
+        bar.inc(1);
+    }
+    bar.finish("{orders.len()} orders updated");
+}
+
+fn run(c: Command) -> () fails Error with Users, Stdio, Rand, Clock, Net, Process {
+    match c {
+        .Serve(s) => {
+            val server = try Server.bind(":{s.port}");
+            try server.serve(routes());
+        }
+        .User(.Create(u)) => try create_user(u),
+        .User(.List) => try list_users(),
+        .User(.Disable(email)) => try Users.disable(email),
+        .BackfillTotals => try backfill_totals(),
+    }
+}
+
+// The web service itself is left small: the point here is the admin commands.
+fn routes() -> Router => Router.new().get("/health", fn(_) => Response.text(Status.Ok, "ok"));
+
+// The production implementation of `Users`, on PostgreSQL.
+struct PgUsers { db: Db }
+
+impl Users for PgUsers {
+    fn insert(self, email: Str, admin: Bool, hash: PasswordHash) -> User fails AdminError {
+        try self.db.query_one<User>(sql"""
+            INSERT INTO users (email, admin, password_hash) VALUES ({email}, {admin}, {hash})
+            RETURNING id, email, admin, disabled""")
+    }
+
+    fn all(self) -> List<User> fails AdminError =>
+        try self.db.query<User>(sql"SELECT id, email, admin, disabled FROM users ORDER BY id");
+
+    fn disable(self, email: Str) -> () fails AdminError {
+        val n = try self.db.execute(sql"UPDATE users SET disabled = true WHERE email = {email}");
+        guard n == 1 else { fail .UnknownUser(email); }
+    }
+
+    fn orders_missing_tax(self) -> List<Int> fails AdminError =>
+        try self.db.query<Int>(sql"SELECT id FROM orders WHERE tax_cents IS NULL ORDER BY id");
+
+    fn recompute_total(self, order_id: Int) -> () fails AdminError {
+        _ = try self.db.execute(sql"""
+            UPDATE orders SET tax_cents = round(subtotal_cents * tax_rate), total_cents = subtotal_cents + round(subtotal_cents * tax_rate)
+            WHERE id = {order_id}""");
+    }
+}
+
+fn main() -> () fails Error {
+    val args = cli.parse_or_exit<Args>();
+    val db = try postgres.connect(args.config.database_url);
+    using Users = PgUsers { db } {
+        try run(args.command)
+    }
+}
+// Output (a session in a terminal):
+// $ shop user create ada@example.com --admin
+// Give ada@example.com administrator rights? [y/N] y
+// Initial password: ••••••••••••••
+// ✓ created ada@example.com as administrator (id 1)
+// $ shop user list
+//  ID  Email            Role   Status
+//   1  ada@example.com  admin  active
+// $ shop user list | cat
+// ID	Email	Role	Status
+// 1	ada@example.com	admin	active
+// $ shop usr list
+// error: unknown command "usr"; did you mean "user"?
+// Usage: shop <command>     (exit code 2)
+
+// ---- Tests --------------------------------------------------------------------
+
+test "the command line maps to the command enum" {
+    expect_eq(cli.parse_from<Command>(["user", "create", "ada@example.com", "--admin", "-y"]),
+        ok(Command.User(.Create(CreateUser { email: "ada@example.com", admin: true, yes: true }))));
+    expect_eq(cli.parse_from<Command>(["serve"]), ok(Command.Serve(ServeArgs { port: 8080 })));
+    expect_err(cli.parse_from<Command>(["user", "create"]), .Missing(..));
+}
+
+test "the help text is reviewed" {
+    expect_snapshot(cli.help<Command>(["user"]))
+}
+
+fn ada() -> User => User { id: 1, email: "ada@example.com", admin: true, disabled: false };
+
+test "creating an admin asks for confirmation, then a password" {
+    val users = FakeUsers.new().on_insert(fn(_, _, _) => ada());
+    val io = CaptureStdio.new(stdin: "y\ncorrect horse battery\n", terminal: some(TermSize(80, 24)));
+    using Users = users, Stdio = io, Rand = SeededRand.new(1) {
+        try create_user(CreateUser { email: "ada@example.com", admin: true, yes: false });
+    }
+    expect(io.stdout().contains("Give ada@example.com administrator rights? [y/N]"));
+    expect(io.stdout().contains("✓ created ada@example.com as administrator (id 1)"));
+    expect_eq(users.calls.insert.len(), 1);
+}
+
+test "answering no changes nothing" {
+    val users = FakeUsers.new();
+    using Users = users, Stdio = CaptureStdio.new(stdin: "n\n", terminal: some(TermSize(80, 24))), Rand = SeededRand.new(1) {
+        try create_user(CreateUser { email: "ada@example.com", admin: true, yes: false });
+    }
+    expect_eq(users.calls.insert.len(), 0);
+}
+
+test "from a script, the command fails instead of waiting for an answer" {
+    using Users = FakeUsers.new(), Stdio = CaptureStdio.new(stdin: "y\n"), Rand = SeededRand.new(1) {
+        expect_err(create_user(CreateUser { email: "ada@example.com", admin: true, yes: false }),
+            .Prompt(.NotInteractive(..)));
+    }
+}
+
+test "piped, the user list is tab-separated" {
+    val io = CaptureStdio.new();                                   // not a terminal
+    using Users = FakeUsers.new().on_all(fn() => [ada()]), Stdio = io {
+        try list_users();
+    }
+    expect_eq(io.stdout(), "ID\tEmail\tRole\tStatus\n1\tada@example.com\tadmin\tactive\n");
+}
+
+test "the backfill reports how many orders it updated" {
+    val users = FakeUsers.new().on_orders_missing_tax(fn() => [10, 11, 12]);
+    val io = CaptureStdio.new();
+    using Users = users, Stdio = io, Clock = FakeClock.epoch() {
+        try backfill_totals();
+    }
+    expect_eq(users.calls.recompute_total, [10, 11, 12]);
+    expect_eq(io.stderr(), "Recomputing totals: 3 orders updated\n");
+}

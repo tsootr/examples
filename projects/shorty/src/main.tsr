@@ -1,0 +1,27 @@
+import std/config;
+import std/fs.{Path};
+import std/http.{Server};
+import std/sql/sqlite;
+import ~/links.{SqlLinks, LinkStore};
+import ~/web;
+import ~/web.{WebConfig};
+
+/// Every setting of the service. Each comes from `shorty.toml`, an
+/// environment variable or a flag, in increasing order of priority.
+@derive(Config, Debug)
+struct AppConfig {
+    @config(env: "PORT", default: 8080)                 port: Int,
+    @config(env: "SHORTY_DB", default: "shorty.db")     database: Path,
+    @config(env: "SHORTY_PUBLIC_URL")                   public_url: Str,
+    @config(env: "SHORTY_API_KEY", secret)              api_key: Str,
+}
+
+fn main() -> () fails Error {
+    val cfg = try config.load_optional<AppConfig>(file: "shorty.toml");
+    val store = try SqlLinks.open(try sqlite.open(cfg.database));
+    using LinkStore = store {
+        val server = try Server.bind(":{cfg.port}");
+        log.info("listening", ["addr": server.local_addr(), "public_url": cfg.public_url]);
+        try server.serve(web.routes(WebConfig { public_url: cfg.public_url, api_key: cfg.api_key }))
+    }
+}

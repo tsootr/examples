@@ -1,0 +1,145 @@
+// Tile kernels: GPU code written block by block, which also runs on NPUs.
+//
+// A tile kernel describes what one *program* does with whole blocks (tiles) of a
+// matrix: load a block, multiply blocks, store a block. A launch runs many programs
+// at once, one per block of the result. The compiler spreads each tile over GPU
+// threads, or, on an NPU such as Huawei's Ascend, sends it to the matrix and vector
+// units of one core. The same source runs on both.
+//
+// Shows:
+//   - a matrix product with `tile.load`, `tile.dot` and `tile.store`, with tile
+//     sizes as `comptime` parameters;
+//   - a row softmax with padding and reductions;
+//   - loads and stores clipped to the tensor: sizes that aren't multiples of the
+//     tile size need no special code;
+//   - tests against plain CPU code, on `CpuGpu`, and on `CpuGpu.npu()`, a CPU device
+//     that behaves like an NPU (tile kernels run; thread kernels are refused).
+// Reference: https://github.com/tsootr/book/blob/main/19-gpu-programming.md#tile-kernels
+
+import std/gpu.{Device, Buffer, Grid, CpuGpu, GpuError, Feature};
+import std/gpu/ops.{Tensor};
+import std/gpu/ops;
+import std/testing/gen;
+
+// ---- Kernels ----------------------------------------------------------------------
+
+/// C = A × B. Each program computes one bm × bn block of C. The stores are at
+/// positions computed from `program_id` and the tile shape, so the compiler proves
+/// that no two programs write the same element.
+@tile_kernel
+fn matmul(a: Tensor<Float16>, b: Tensor<Float16>, mut c: Tensor<Float32>,
+          comptime bm: Int, comptime bn: Int, comptime bk: Int) -> () {
+    val row = tile.program_id(0) * bm;
+    val col = tile.program_id(1) * bn;
+    mut acc = Tile<Float32>.zeros([bm, bn]);
+    for k in (0..a.shape()[1]).step_by(bk) {
+        val ta = tile.load(a, at: [row, k], shape: [bm, bk]);    // outside A: reads 0
+        val tb = tile.load(b, at: [k, col], shape: [bk, bn]);
+        acc = tile.dot(ta, tb, acc);
+    }
+    tile.store(&c, at: [row, col], acc);                          // outside C: skipped
+}
+
+/// Each row of `out` becomes softmax(row of `x`). `cols` must be at least the row
+/// length; the missing columns read as -∞, and exp(-∞) is 0, so they don't count.
+@tile_kernel
+fn softmax_rows(x: Tensor<Float32>, mut out: Tensor<Float32>, comptime cols: Int) -> () {
+    val row = tile.program_id(0);
+    val v = tile.load(x, at: [row, 0], shape: [1, cols], pad: Float32.NEG_INFINITY);
+    val e = (v - v.max(axis: 1)).exp();       // subtracting the maximum avoids overflow
+    tile.store(&out, at: [row, 0], e / e.sum(axis: 1));
+}
+
+// A thread kernel, for comparison: one thread per element. NPUs can't run it.
+@kernel
+fn fill(mut out: Buffer<Float32>, value: Float32) -> () {
+    val i = gpu.thread_id();
+    if i < out.len() { out[i] = value; }
+}
+
+// ---- Calling them -------------------------------------------------------------------
+
+fn matmul_gpu(dev: Device, a: List<Float32>, b: List<Float32>, m: Int, k: Int, n: Int) -> List<Float32> fails GpuError {
+    val q = dev.queue();
+    val ta = try (try Tensor.upload(dev, a, [m, k])).convert<Float16>(q);
+    val tb = try (try Tensor.upload(dev, b, [k, n])).convert<Float16>(q);
+    mut c = try Tensor.zeros<Float32>(dev, [m, n]);
+    q.launch(matmul(ta, tb, &c, bm: 32, bn: 32, bk: 16), grid: Grid.programs(m.div_ceil(32), n.div_ceil(32)));
+    c.download()
+}
+
+fn softmax_gpu(dev: Device, x: List<Float32>, rows: Int) -> List<Float32> fails GpuError {
+    val cols = x.len() / rows;
+    assert(cols <= 64, "rows of up to 64 values");
+    val q = dev.queue();
+    val tx = try Tensor.upload(dev, x, [rows, cols]);
+    mut out = try Tensor.zeros<Float32>(dev, [rows, cols]);
+    q.launch(softmax_rows(tx, &out, cols: 64), grid: Grid.programs(rows));
+    out.download()
+}
+
+fn softmax_cpu(x: List<Float32>, rows: Int) -> List<Float32> {
+    val cols = x.len() / rows;
+    mut out = List<Float32>.filled(0.0, x.len());
+    for r in 0..rows {
+        val row = x.slice(r * cols..(r + 1) * cols);
+        val top = row.iter().fold(Float32.NEG_INFINITY, fn(a, b) => a.max(b));
+        val sum = row.iter().fold(0.0, fn(acc, v) => acc + (v - top).exp());
+        for c in 0..cols { out[r * cols + c] = (row[c] - top).exp() / sum; }
+    }
+    out
+}
+
+fn main() -> () fails Error {
+    val dev = try gpu.best();
+    val c = try matmul_gpu(dev, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [7.0, 8.0, 9.0, 10.0, 11.0, 12.0], m: 2, k: 3, n: 2);
+    println("A × B = {c}");
+    val probs = try softmax_gpu(dev, [1.0, 2.0, 3.0], rows: 1);
+    val shown = probs.map(fn(p) => "{p:.3}").join(", ");
+    println("softmax = {shown}");
+}
+// Output:
+// A × B = [58.0, 64.0, 139.0, 154.0]
+// softmax = 0.090, 0.245, 0.665
+
+// ---- Tests --------------------------------------------------------------------
+
+// Small integers are exact in Float16 and their sums exact in Float32, so the GPU
+// result must equal the CPU result exactly.
+fn sample(len: Int, seed: Int) -> List<Float32> =>
+    (0..len).map(fn(i) => Float32((i * 7 + seed) % 9) - 4.0).collect();
+
+test "matmul matches the CPU for sizes that aren't multiples of the tile size" {
+    using Gpu = CpuGpu.new() {
+        val dev = try gpu.best();
+        for (m, k, n) in [(1, 1, 1), (5, 17, 3), (33, 40, 65), (64, 64, 64)] {
+            val a = sample(m * k, 1);
+            val b = sample(k * n, 2);
+            expect_eq(try matmul_gpu(dev, a, b, m, k, n), ops.cpu.matmul(a, b, m, k, n));
+        }
+    }
+}
+
+test "softmax rows add up to one and match the CPU" for (row: List<Float32>) in gen.list(gen.float(-20.0..20.0).map(fn(x) => Float32(x)), 1..64) {
+    using Gpu = CpuGpu.new() {
+        val probs = try softmax_gpu(try gpu.best(), row, rows: 1);
+        expect_approx(Float(probs.iter().fold(0.0, fn(a, b) => a + b)), 1.0, tol: 1e-5);
+        for (g, c) in probs.iter().zip(softmax_cpu(row, rows: 1).iter()) {
+            expect_approx(Float(g), Float(c), tol: 1e-6);
+        }
+    }
+}
+
+test "tile kernels run on an NPU, thread kernels don't" {
+    using Gpu = CpuGpu.npu() {
+        val dev = try gpu.best();
+        expect(!dev.has(.Threads));
+        expect_eq(try matmul_gpu(dev, sample(12, 3), sample(12, 4), m: 3, k: 4, n: 3),
+                  ops.cpu.matmul(sample(12, 3), sample(12, 4), 3, 4, 3));
+
+        val q = dev.queue();
+        mut out = try dev.alloc<Float32>(8);
+        q.launch(fill(&out, 1.0), grid: Grid.threads(8));
+        expect_err(q.finish(), .Unsupported(..));
+    }
+}

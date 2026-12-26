@@ -1,0 +1,38 @@
+import std/gpu.{Queue, GpuError};
+import std/gpu/ops;
+import std/gpu/ops.{Tensor, KvCache, SeqId};
+
+/// Runs the model on new tokens and returns the scores of every possible
+/// next token, one row per sequence.
+///
+/// `tokens` are split evenly between `seqs`: either one sequence with all
+/// the tokens of its prompt, or several sequences with one new token each.
+/// Their keys and values are added to `cache`.
+pub fn forward(m: Model, q: Queue, mut cache: KvCache, tokens: List<Int32>, seqs: List<SeqId>) -> Tensor<Float32> fails GpuError {
+    val per_seq = tokens.len() / seqs.len();
+    // Each sequence continues where its cached tokens end.
+    mut positions: List<Int32> = [];
+    for s in seqs {
+        for i in 0..per_seq { positions.push(Int32(cache.len(s) + i)); }
+    }
+    val tok = try Tensor.upload(m.device, tokens, [tokens.len()]);
+    val pos = try Tensor.upload(m.device, positions, [positions.len()]);
+
+    mut h = try ops.embedding(q, m.embed, tok);
+    mut i = 0;
+    for l in m.layers {
+        val x = try ops.rms_norm(q, h, l.attn_norm);
+        val qv = try ops.rope(q, try ops.linear(q, x, l.wq), pos, m.config.rope());
+        val kv = try ops.rope(q, try ops.linear(q, x, l.wk), pos, m.config.rope());
+        val vv = try ops.linear(q, x, l.wv);
+        val a = try ops.attention(q, qv, kv, vv, &cache, layer: i, seqs: seqs, p: m.config.attention());
+        h = try ops.add(q, h, try ops.linear(q, a, l.wo));
+        val y = try ops.rms_norm(q, h, l.ffn_norm);
+        val f = try ops.swiglu(q, try ops.linear(q, y, l.w_gate), try ops.linear(q, y, l.w_up));
+        h = try ops.add(q, h, try ops.linear(q, f, l.w_down));
+        i += 1;
+    }
+    // Only the last token of each sequence predicts what comes next.
+    val last = if per_seq == 1 { h } else { h.slice(0, tokens.len() - 1..tokens.len()) };
+    try ops.linear(q, try ops.rms_norm(q, last, m.final_norm), m.output)
+}

@@ -1,0 +1,12 @@
+[package]
+name = "tinygen"
+version = "0.1.0"
+edition = "2026"
+license = "MIT"
+
+[[bin]]
+name = "tinygen"
+main = "src/main.tsr"
+
+[gpu]
+targets = ["cuda:sm_80", "rocm:gfx1100", "metal", "vulkan", "ascend"]

@@ -1,0 +1,6 @@
+# Settings for running shorty on your own machine.
+# Each one can be overridden by an environment variable (SHORTY_PUBLIC_URL, …) or a flag (--port 9000).
+port = 8080
+database = "shorty.db"
+public_url = "http://localhost:8080"
+# api_key is a secret: set SHORTY_API_KEY instead of writing it here.

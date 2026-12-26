@@ -1,0 +1,59 @@
+import std/gpu.{CpuGpu};
+import std/gpu/ops;
+import std/testing.{MemFs};
+
+test "the counting model counts, through the KV cache" {
+    using Gpu = CpuGpu.new() {
+        val m = try Model.counting(try gpu.best());
+        val q = m.device.queue();
+        mut cache = try m.new_cache(64);
+        val s = try cache.add_sequence();
+
+        // The prompt "ab": the last row predicts the token after "b".
+        val first = try ops.argmax(q, try forward(m, q, &cache, [97, 98], [s]));
+        expect_eq(try first.download(), [99]);
+        expect_eq(cache.len(s), 2);
+
+        // The next step continues from the cache.
+        val second = try ops.argmax(q, try forward(m, q, &cache, [99], [s]));
+        expect_eq(try second.download(), [100]);
+    }
+}
+
+test "several sequences in one step" {
+    using Gpu = CpuGpu.new() {
+        val m = try Model.counting(try gpu.best());
+        val q = m.device.queue();
+        mut cache = try m.new_cache(64);
+        val a = try cache.add_sequence();
+        val b = try cache.add_sequence();
+        _ = try forward(m, q, &cache, [104, 105], [a]);       // "hi"
+        _ = try forward(m, q, &cache, [255], [b]);
+        val next = try ops.argmax(q, try forward(m, q, &cache, [106, 255], [a, b]));
+        expect_eq(try next.download(), [107, END]);
+    }
+}
+
+/// A model directory whose `model.json` lists these tensors and no weights.
+fn model_dir(tensors: Str) -> MemFs {
+    MemFs.with_files([
+        "m/model.json": """
+            {{"config": {{"vocab": 257, "dim": 64, "layers": 1, "heads": 2, "kv_heads": 2, "head_dim": 32, "ffn_dim": 128}},
+             "tensors": {tensors}}}
+            """,
+        "m/weights.bin": "",
+    ])
+}
+
+test "a missing tensor is named" {
+    using Gpu = CpuGpu.new(), Fs = model_dir(r"{}") {
+        expect_err(Model.load(try gpu.best(), "m"), .Missing(name: "layers.0.attn_norm"));
+    }
+}
+
+test "a tensor of the wrong shape is refused before anything is uploaded" {
+    val tensors = r"""{"layers.0.attn_norm": {"shape": [32], "offset": 0, "size": 128}}""";
+    using Gpu = CpuGpu.new(), Fs = model_dir(tensors) {
+        expect_err(Model.load(try gpu.best(), "m"), .BadTensor(name: "layers.0.attn_norm", ..));
+    }
+}

@@ -1,0 +1,131 @@
+// Binary messages: an order event log with `std/wire`.
+//
+// Shows:
+//   - `@derive(Wire)` with a number on every field;
+//   - a type that changed over time (a field added, one removed and reserved),
+//     and a test proving that data written by the old version still decodes;
+//   - a log file of framed messages, written and read as a stream;
+//   - a fast scan with views, which reads two fields per event and decodes
+//     nothing else;
+//   - the same events exported as Protocol Buffers for another team.
+// Reference: https://github.com/tsootr/std-docs/blob/main/wire.md
+
+import std/wire.{Wire};
+import std/wire/protobuf;
+import std/fs.{File, OpenOptions};
+
+// Version 2 of the event. Field 4 (`note`) existed in version 1 and was removed;
+// field 5 (`coupon`) is new.
+@derive(Wire, Arbitrary, Eq, Debug)
+@{ wire: (reserved: [4]) }
+pub struct OrderPlaced {
+    @wire(1) id: Int,
+    @wire(2) customer: Str,
+    @wire(3) lines: List<Line>,
+    @wire(5) coupon: Option<Str>,
+}
+
+@derive(Wire, Arbitrary, Eq, Debug)
+pub struct Line {
+    @wire(1) sku: Str,
+    @wire(2) quantity: Int32,
+    @wire(3) price_cents: Int,
+}
+
+// ---- The log: one framed message after another ---------------------------------
+
+fn append(log: Path, events: List<OrderPlaced>) -> () fails FsError, IoError with Fs {
+    mut file = try OpenOptions.new().append().create().open(log);
+    mut w = file.writer();
+    for e in events {
+        try wire.write_framed(&w, e);
+    }
+    try w.finish();
+}
+
+fn read_all(log: Path) -> List<OrderPlaced> fails FsError, IoError, wire.DecodeError with Fs {
+    mut file = try File.open(log);
+    try wire.frames<OrderPlaced>(file.reader()).collect()
+}
+
+// ---- A scan with views: no full decoding ---------------------------------------
+
+fn revenue_cents(messages: List<Bytes>) -> Int fails wire.DecodeError {
+    mut total = 0;
+    for b in messages {
+        for line in (try wire.view<OrderPlaced>(b)).lines() {
+            total += line.quantity().to_int() * line.price_cents();
+        }
+    }
+    total
+}
+
+// ---- For other teams: Protocol Buffers ------------------------------------------
+// `tsootr wire schema OrderPlaced --format proto` writes the matching .proto file.
+
+fn to_protobuf(e: OrderPlaced) -> Bytes => protobuf.encode(e);
+
+fn main() -> () fails Error {
+    val log = Path.new("data/orders.log");
+    try append(log, [OrderPlaced {
+        id: 1,
+        customer: "ann",
+        lines: [Line { sku: "BOOK-1", quantity: 2, price_cents: 1500 }],
+        coupon: none,
+    }]);
+    val events = try read_all(log);
+    println("{events.len()} events, {try revenue_cents(events.map(fn(e) => wire.encode(e)))} cents");
+}
+
+// ---- Tests --------------------------------------------------------------------
+
+// Version 1 of the event, kept here only to produce old data.
+@derive(Wire)
+struct OrderPlacedV1 {
+    @wire(1) id: Int,
+    @wire(2) customer: Str,
+    @wire(3) lines: List<Line>,
+    @wire(4) note: Str,
+}
+
+test "data written by version 1 still decodes" {
+    val old = wire.encode(OrderPlacedV1 { id: 7, customer: "bob", lines: [], note: "leave at the door" });
+    val e = expect_ok(wire.decode<OrderPlaced>(old));
+    expect_eq(e, OrderPlaced { id: 7, customer: "bob", lines: [], coupon: none });
+}
+
+test "wire round trip" for (e: OrderPlaced) in any {
+    expect_eq(try wire.decode<OrderPlaced>(wire.encode(e)), e)
+}
+
+test "Protocol Buffers round trip" for (e: OrderPlaced) in any {
+    expect_eq(try protobuf.decode<OrderPlaced>(to_protobuf(e)), e)
+}
+
+test "a view reads the same values as a full decode" for (e: OrderPlaced) in any {
+    val view = expect_ok(wire.view<OrderPlaced>(wire.encode(e)));
+    expect_eq(view.customer(), e.customer);
+    expect_eq(view.to_owned(), e);
+}
+
+test "revenue is computed from views" {
+    val e = OrderPlaced {
+        id: 1,
+        customer: "ann",
+        lines: [
+            Line { sku: "A", quantity: 2, price_cents: 300 },
+            Line { sku: "B", quantity: 1, price_cents: 50 },
+        ],
+        coupon: some("WELCOME"),
+    };
+    expect_eq(revenue_cents([wire.encode(e)]), ok(650));
+}
+
+test "the log is read back in order" {
+    using Fs = MemFs.new() {
+        val a = OrderPlaced { id: 1, customer: "a", lines: [], coupon: none };
+        val b = OrderPlaced { id: 2, customer: "b", lines: [], coupon: none };
+        expect_ok(append(Path.new("orders.log"), [a, b]));
+        expect_eq(read_all(Path.new("orders.log")), ok([a, b]));
+    }
+}

@@ -1,0 +1,46 @@
+import std/config;
+import std/fs.{Path};
+import std/http.{Server};
+import ~/model.{Model};
+import ~/gen.{Job, Limits, run_generator};
+import ~/web;
+
+@derive(Config, Debug)
+struct AppConfig {
+    @config(env: "PORT", default: 8080) port: Int,
+    /// A model directory, or `builtin:counting` for the small test model.
+    @config(env: "TINYGEN_MODEL") model: Str,
+    limits: Limits,
+}
+
+@derive(Error, Debug)
+enum StartError {
+    @{ msg: "cache_tokens ({cache}) must hold at least one full request: max_prompt + max_tokens = {need}" }
+    CacheTooSmall(cache: Int, need: Int),
+}
+
+fn main() -> () fails Error {
+    val cfg = try config.load_optional<AppConfig>(file: "tinygen.toml");
+    val limits = cfg.limits;
+    // A job that could never fit in the cache would wait forever.
+    val need = limits.max_prompt + limits.max_tokens;
+    guard need <= limits.cache_tokens else { fail StartError.CacheTooSmall(cache: limits.cache_tokens, need: need); }
+
+    val device = try gpu.best();
+    log.info("device", ["name": device.name(), "backend": "{device.backend():?}", "memory_mb": device.memory() / 1_000_000]);
+    val model = if cfg.model == "builtin:counting" {
+        try Model.counting(device)
+    } else {
+        try Model.load(device, Path.new(cfg.model))
+    };
+    log.info("model loaded", ["layers": model.config.layers, "dim": model.config.dim]);
+
+    val (jobs, inbox) = channel<Job>(capacity: 4 * limits.max_batch);
+    scope {
+        // The generator does all the GPU work. If the GPU fails, the scope
+        // stops the server too, and the program exits so it can be restarted.
+        spawn run_generator(model, inbox, limits);
+        val server = try Server.bind(":{cfg.port}");
+        try server.serve(web.routes(jobs, limits));
+    }
+}

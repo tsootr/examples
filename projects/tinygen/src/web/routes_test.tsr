@@ -1,0 +1,46 @@
+import std/http.{TestClient, Status};
+import std/gpu.{CpuGpu};
+import std/testing.{SeededRand};
+import ~/model.{Model};
+import ~/gen.{Job, Limits, run_generator};
+
+val LIMITS = Limits { max_batch: 4, max_prompt: 64, max_tokens: 16, cache_tokens: 256 };
+
+/// Runs `f` with a client for the service and a generator running the
+/// counting model; the generator stops when `f` is done.
+fn with_service(f: fn(TestClient) -> () fails Error) -> () fails Error {
+    using Gpu = CpuGpu.new(), Rand = SeededRand.new(1) {
+        val model = try Model.counting(try gpu.best());
+        val (jobs, inbox) = channel<Job>(capacity: 4);
+        val app = TestClient.new(routes(jobs.copy(), LIMITS));
+        scope {
+            spawn run_generator(model, inbox, LIMITS);
+            try f(app);
+            jobs.close();
+        }
+    }
+}
+
+test "text is streamed as it is generated" {
+    try with_service(fn(app) => {
+        val body = GenerateRequest { prompt: "x", max_tokens: 3, temperature: 0.0, top_p: 1.0 };
+        val events = app.post_sse("/v1/generate", json: body).take(10);
+        expect_eq(events.map(fn(e) => e.event_name()), [some("token"), some("token"), some("token"), some("done")]);
+        expect_eq(events.map(fn(e) => e.data()), [
+            "y", "z", "{{",
+            r"""{"reason":"length","prompt_tokens":1,"generated_tokens":3}""",
+        ]);
+    });
+}
+
+test "requests outside the limits are refused" {
+    try with_service(fn(app) => {
+        val long = GenerateRequest { prompt: "x".repeat(65) };
+        expect_eq(app.post("/v1/generate", json: long).status, Status.UnprocessableEntity);
+        val many = GenerateRequest { prompt: "x", max_tokens: 17 };
+        expect_eq(app.post("/v1/generate", json: many).status, Status.UnprocessableEntity);
+        val hot = GenerateRequest { prompt: "x", temperature: 5.0 };
+        expect_eq(app.post("/v1/generate", json: hot).status, Status.UnprocessableEntity);
+        expect_eq(app.post("/v1/generate", json: ["text": "x"]).status, Status.BadRequest);
+    });
+}

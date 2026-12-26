@@ -1,0 +1,32 @@
+/// Letters and digits that can't be mistaken for one another:
+/// no `0`, `O`, `1`, `l` or `I`.
+val ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// A random code of 7 characters. With 56 possible characters there are
+/// 56⁷, about 1.7 million million, different codes.
+pub fn random_code() -> Str with Rand {
+    val chars: List<Char> = ALPHABET.chars().collect();
+    mut code = "";
+    for _ in 0..7 {
+        code.push(chars[rand.int(0..chars.len())]);
+    }
+    code
+}
+
+/// Checks `new` and stores it, under its own code or a random one.
+pub fn create(new: NewLink) -> Link fails LinkError with LinkStore, Clock, Rand {
+    try check_url(new.url);
+    if new.code is some(code) {
+        try check_code(code);
+        return try LinkStore.insert(code, new.url, Time.now());
+    }
+    // A random code is almost never taken. When it is, draw another.
+    for _ in 0..5 {
+        val link = LinkStore.insert(random_code(), new.url, Time.now()) catch {
+            .Taken(_) => continue,
+            e => fail e,
+        };
+        return link;
+    }
+    fail .NoFreeCode
+}

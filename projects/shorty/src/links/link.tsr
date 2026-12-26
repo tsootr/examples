@@ -1,0 +1,63 @@
+import std/sql;
+import std/encoding.{Url};
+
+/// A short link: `GET /{code}` redirects to `url`.
+@derive(Data, Row, Eq, Debug)
+@open
+pub struct Link {
+    code: Str,
+    url: Str,
+    created_at: Time,
+    visits: Int,
+}
+
+/// The body of `POST /api/links`. Without a `code`, one is chosen at random.
+@derive(Data, Debug)
+@open
+pub struct NewLink {
+    url: Str,
+    code: Option<Str> = none,
+}
+
+/// Everything that can go wrong with a link. `Problem` turns each variant
+/// into a JSON error response with its status.
+@derive(Error, Problem, Debug)
+pub enum LinkError {
+    @{ status: 404, msg: "no link with code {code}" }
+    NotFound(code: Str),
+
+    @{ status: 409, msg: "the code {code} is already taken" }
+    Taken(code: Str),
+
+    @{ status: 422, msg: "{reason}" }
+    Invalid(reason: Str),
+
+    @{ status: 503, msg: "no free code found; try again" }
+    NoFreeCode,
+
+    @{ status: 500, msg: "database error", source: cause }
+    Db(cause: sql.Error),
+}
+
+/// Paths of the service that a code must not hide.
+val RESERVED = ["api", "health"];
+
+/// Only absolute `http` and `https` links can be shortened.
+pub fn check_url(url: Str) -> () fails LinkError {
+    guard url.len() <= 2048 else { fail .Invalid(reason: "a link has at most 2048 characters"); }
+    val parsed = Url.parse(url) catch { _ => fail .Invalid(reason: "not a valid URL") };
+    guard parsed.scheme() == "http" || parsed.scheme() == "https" else {
+        fail .Invalid(reason: "only http and https links can be shortened");
+    }
+}
+
+/// A code chosen by the client: 4 to 32 letters, digits, `-` or `_`.
+pub fn check_code(code: Str) -> () fails LinkError {
+    guard code.len() >= 4 && code.len() <= 32 else {
+        fail .Invalid(reason: "a code has 4 to 32 characters");
+    }
+    guard code.chars().all(fn(c) => (c.is_ascii() && c.is_alphanumeric()) || c == '-' || c == '_') else {
+        fail .Invalid(reason: "a code may only contain letters, digits, - and _");
+    }
+    guard !(code in RESERVED) else { fail .Invalid(reason: "{code} is reserved"); }
+}

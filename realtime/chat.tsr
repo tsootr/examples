@@ -1,0 +1,169 @@
+// Real-time: a chat room with WebSockets and a live counter with Server-Sent Events.
+//
+// Shows:
+//   - a WebSocket endpoint (`Router.ws`) that reads and writes at the same time,
+//     with two tasks in a `scope`;
+//   - a broadcast channel that delivers each message to every connection;
+//   - a Server-Sent Events endpoint (`Response.sse`) pushing the number of
+//     people online;
+//   - the HTML page, with a small script that connects to both;
+//   - tests with the in-memory `TestClient.ws` and `TestClient.sse`.
+//
+// Each connection is a request task. When a client disconnects, its task is
+// cancelled and `defer` runs; on shutdown, every socket is closed cleanly.
+// Reference: https://github.com/tsootr/std-docs/blob/main/http.md#websockets, https://github.com/tsootr/book/blob/main/14-building-a-web-service.md#real-time-server-sent-events-and-websockets
+
+import std/http.{Server, Router, Request, Response, WebSocket, WsError, Event};
+import std/html;
+import std/html.{Html};
+import std/sync.{Atomic};
+
+@derive(Data, Eq, Debug)
+struct ChatMessage {
+    from: Str,
+    text: Str,
+}
+
+// Everything the handlers share. `Sender`, `Subscriber` and `Arc` are cheap
+// handles: copying them gives another handle to the same channel or counter.
+// Copying a `Subscriber` starts a new subscription, so each connection that
+// receives a copy of the hub sees every message from then on.
+struct Hub {
+    publish: Sender<ChatMessage>,
+    subscribers: Subscriber<ChatMessage>,
+    online: Arc<Atomic<Int>>,
+    online_changed: Sender<Int>,
+    online_subscribers: Subscriber<Int>,
+}
+
+impl Hub {
+    fn new() -> Hub {
+        val (publish, subscribers) = channel.broadcast<ChatMessage>();
+        val (online_changed, online_subscribers) = channel.broadcast<Int>(capacity: 1);
+        Hub { publish, subscribers, online: Arc.new(Atomic.new(0)), online_changed, online_subscribers }
+    }
+
+    fn joined(self) -> () {
+        val n = self.online.add(1) + 1;                // `add` returns the previous value
+        self.online_changed.send(n) catch {};
+    }
+
+    fn left(self) -> () {
+        val n = self.online.sub(1) - 1;
+        self.online_changed.send(n) catch {};
+    }
+}
+
+impl Copy for Hub {
+    fn copy(self) -> Hub => Hub {
+        publish: self.publish.copy(),
+        subscribers: self.subscribers.copy(),          // a new subscription
+        online: self.online.copy(),
+        online_changed: self.online_changed.copy(),
+        online_subscribers: self.online_subscribers.copy(),
+    };
+}
+
+// ---- WebSocket: the chat ----------------------------------------------------
+
+fn chat(req: Request, ws: WebSocket, hub: Hub) -> () fails WsError {
+    val name = req.query("name") ?? "anonymous";
+    hub.joined();
+    defer hub.left();                                  // also runs when the client disconnects
+
+    val (rx, tx) = ws.split();
+    val inbox = hub.subscribers.copy();
+    scope {
+        spawn {                                        // room → this client
+            for msg in inbox { try tx.send_json(msg); }
+        }
+        for msg in rx {                                // this client → room
+            val text = msg.text() ?? continue;         // ignore binary messages
+            guard text.trim().len() in 1..=500 else { continue; }
+            hub.publish.send(ChatMessage { from: name, text: text.trim() }) catch {};
+        }
+    }
+}
+
+// ---- Server-Sent Events: people online --------------------------------------
+
+fn online(hub: Hub) -> Response {
+    val updates = hub.online_subscribers.copy();
+    val now = hub.online.load();
+    Response.sse(fn[updates, now](mut stream) {
+        try stream.send(Event.text(now.to_str()).name("online"));
+        for n in updates {
+            try stream.send(Event.text(n.to_str()).name("online"));
+        }
+    })
+}
+
+// ---- The page ---------------------------------------------------------------
+
+fn page() -> Html => html"""
+    <!DOCTYPE html>
+    <html lang="en">
+      <head><title>Chat</title><script src="/static/chat.js" defer></script></head>
+      <body>
+        <p><span id="online">0</span> online</p>
+        <ul id="messages"></ul>
+        <form id="send"><input name="text" maxlength="500" required><button>Send</button></form>
+      </body>
+    </html>
+    """;
+
+// /static/chat.js, served as a file:
+//   const ws = new WebSocket(`wss://${location.host}/chat?name=me`);
+//   ws.onmessage = (e) => addMessage(JSON.parse(e.data));
+//   new EventSource("/online").addEventListener("online", (e) => setOnline(e.data));
+
+// ---- Routes and main --------------------------------------------------------
+
+fn routes(hub: Hub) -> Router => Router.new()
+    .get("/", fn(_) => Response.html(page()))
+    .ws("/chat", fn[hub](req, ws) => chat(req, ws, hub.copy()))
+    .get("/online", fn[hub](_) => online(hub.copy()))
+    .static_files("/static", "public");
+
+fn main() -> () fails Error {
+    val server = try Server.bind(":8080");
+    try server.serve(routes(Hub.new()));
+}
+
+// ---- Tests ------------------------------------------------------------------
+
+test "a message reaches every client in the room" {
+    val app = TestClient.new(routes(Hub.new()));
+    mut alice = try app.ws("/chat?name=alice");
+    mut bob = try app.ws("/chat?name=bob");
+
+    try alice.send_text("hello");
+
+    val msg = expect_some(try bob.recv());
+    expect_eq(try msg.json<ChatMessage>(), ChatMessage { from: "alice", text: "hello" });
+}
+
+test "empty messages are ignored" {
+    val app = TestClient.new(routes(Hub.new()));
+    mut alice = try app.ws("/chat?name=alice");
+    mut bob = try app.ws("/chat?name=bob");
+
+    try alice.send_text("   ");
+    try alice.send_text("hi");
+
+    val msg = expect_some(try bob.recv());          // the first message bob sees is "hi"
+    expect_eq(try msg.json<ChatMessage>(), ChatMessage { from: "alice", text: "hi" });
+}
+
+@deterministic
+test "the online counter follows connections" {
+    val app = TestClient.new(routes(Hub.new()));
+    mut events = app.sse("/online");
+    expect_eq(events.next()?.data(), some("0"));
+
+    val alice = try app.ws("/chat?name=alice");
+    expect_eq(events.next()?.data(), some("1"));
+
+    try alice.close();
+    expect_eq(events.next()?.data(), some("0"));
+}
