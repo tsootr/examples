@@ -45,6 +45,12 @@ One shows how to call a library written in C ([calling C](https://github.com/tso
 |---|---|
 | [gzip](projects/gzip) | reads and writes compressed files: declarations of C functions, handles that are released automatically, errors, tests with real files (`tsootr test --integration`) |
 
+One is a trial: how much of a kernel can be ordinary code, without addresses? It grows with the [design](https://github.com/tsootr/bootstrap/blob/main/docs/internals/plans/kernel-building-blocks.md), and nothing of it is promised to stay.
+
+| Project | What it is |
+|---|---|
+| [kernel](projects/kernel) | building blocks for a kernel: so far a table whose entries are named by checked numbers, and a queue of such entries. Neither allocates |
+
 ## Standard traits
 
 A *trait* is a named set of abilities that a type can have, such as "can be compared with `==`" or "can be printed". Most can be generated with `@derive(…)` ([05](https://github.com/tsootr/book/blob/main/05-structs-and-enums.md#attributes-and-derive)). All of them can be written by hand with `impl Trait for Type` ([09](https://github.com/tsootr/book/blob/main/09-traits-and-generics.md)). The required methods of each trait are listed in [built-in types reference](https://github.com/tsootr/reference/blob/main/builtin-types.md#core-traits).
