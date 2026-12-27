@@ -49,7 +49,7 @@ One is a trial: how much of a kernel can be ordinary code, without addresses? It
 
 | Project | What it is |
 |---|---|
-| [kernel](projects/kernel) | building blocks for a kernel: so far a table whose entries are named by checked numbers, and a queue of such entries. Neither allocates |
+| [kernel](projects/kernel) | building blocks for a kernel: a table whose entries are named by checked numbers, and a queue of such entries; a value that exists once, with its lock; and flows of code that take turns on one processor |
 
 ## Standard traits
 
