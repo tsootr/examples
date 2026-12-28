@@ -77,7 +77,7 @@ fn main() -> () fails Error {
 
 /// Answers requests until the program is told to stop. Requests that have
 /// started are still answered.
-fn serve(listen: Str) -> () fails Error with Net, Clock, Process, Stdio {
+fn serve(listen: Str) -> () fails Error with Net, Clock, Process, Rand, Stdio {
     using NoteStore = MemNotes.new() {
         val server = try Server.bind(listen);
         println("listening on http://{server.local_addr()}");
