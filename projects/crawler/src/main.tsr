@@ -2,7 +2,7 @@ import ~/crawl.{crawl, Options};
 import ~/page.{Url};
 import ~/site.{FakeSite, Fetcher};
 
-fn main() -> () with Clock {
+fn main() -> () with Clock, Stdio {
     val site = FakeSite.new([
         "/": .Html("<title>Home</title> <a href=\"/news\">News</a> <a href=\"docs/\">Docs</a>"),
         "/news": .Flaky(

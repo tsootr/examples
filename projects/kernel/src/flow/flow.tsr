@@ -185,7 +185,8 @@ fn can_go_on<T: Single>(all: Flows, to: Flow<T>) -> Bool {
 fn go<T: Single>(from: Int, to: Flow<T>) -> () {
     // Safety: `to` is paused, so its frame is that of a `switch_stack` or of a
     // new flow. The limits belong to the running stack: 0 is below every stack,
-    // so nothing looks at them during the switch.
+    // so nothing looks at them during the switch. The third number counts the
+    // `drop`s that run, and belongs to the stack as well.
     @system {
         val next = sys.lend_at(flows<T>(), fn(mut all) {
             assert(can_go_on<T>(all, to), "the flow can't go on");
@@ -195,11 +196,11 @@ fn go<T: Single>(from: Int, to: Flow<T>) -> () {
             next
         });
         val held = locks<T.On>().read();
-        val limit = sys.read_at<[UInt; 2]>(sys.stack_limit());
+        val limit = sys.read_at<[UInt; 3]>(sys.stack_limit());
         sys.write_at<[UInt; 2]>(sys.stack_limit(), [0, 0]);
         val paused = flows<T>().addr() + UInt(sys.offset_of<Flows>("paused") + from * 8);
         sys.switch_stack(paused, next);
-        sys.write_at<[UInt; 2]>(sys.stack_limit(), limit);
+        sys.write_at<[UInt; 3]>(sys.stack_limit(), limit);
         // Whether interrupts were on belongs to the flow, not to the processor.
         locks<T.On>().write(held);
     }
@@ -215,7 +216,7 @@ fn first<T: Single>() -> () {
             fn(mut all) => (all.running, all.were_on[all.running]),
         );
         val limit = stack<T>(at) + UInt(REST);
-        sys.write_at<[UInt; 2]>(sys.stack_limit(), [limit, UInt((STACK - REST) / 2)]);
+        sys.write_at<[UInt; 3]>(sys.stack_limit(), [limit, UInt((STACK - REST) / 2), 0]);
         locks<T.On>().write(Locks { held: 1, were_on });
         val f = body<T>(at).read();
         f(sys.bits_of<(), Held<T>>(()))

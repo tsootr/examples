@@ -1,22 +1,19 @@
 import std/http.{Response};
+import std/prelude.{SystemClock};
 import std/testing.{FakeNet};
 import ~/store.{Note};
-
-/// The time of the tests, which passes when every task waits.
-struct TestClock {}
-impl Clock for TestClock {}
 
 test "a text is encoded for the address" {
     val note = Note { id: 1, text: "a & b" };
     val net = FakeNet.new()
         .respond("GET http://notes.test/notes?q=a%20%26%20b", [Response.json([note.copy()])]);
-    using Net = net, Clock = TestClock {} { expect_eq(try Remote.new("http://notes.test").list("a & b"), [note]); }
+    using Net = net, Clock = SystemClock { expect_eq(try Remote.new("http://notes.test").list("a & b"), [note]); }
 }
 
 test "the service says why it refuses a note" {
     val net = FakeNet.new()
         .respond("POST http://notes.test/notes", [Response.problem(.UnprocessableEntity, "a note needs a text")]);
-    using Net = net, Clock = TestClock {} {
+    using Net = net, Clock = SystemClock {
         expect_err(
             Remote.new("http://notes.test").add(""),
             .Status(status: .UnprocessableEntity, ..),

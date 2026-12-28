@@ -1,15 +1,12 @@
+import std/prelude.{SystemClock};
+
 import ~/page.{Url};
 import ~/site.{Answer, FakeSite, Fetcher, FetchError};
-
-/// The time of the tests, which passes when every task waits.
-struct TestClock {}
-
-impl Clock for TestClock {}
 
 fn start() -> Url => Url { host: "a.example", path: "/" };
 
 fn visit(site: FakeSite, options: Options) -> Report fails FetchError {
-    using Clock = (TestClock {}), Fetcher = site { try crawl(start(), options) }
+    using Clock = SystemClock, Fetcher = site { try crawl(start(), options) }
 }
 
 fn paths(report: Report) -> List<Str> => report.pages
@@ -67,7 +64,7 @@ test "a refusal ends the crawl" {
         "/private": .Refuses,
         "/slow": .Slow(1h),
     ]);
-    using Clock = TestClock {} {
+    using Clock = SystemClock {
         val before = Instant.now();
         expect_err(visit(site, Options { timeout: 2h }), .Refused(host: "a.example"));
         // The visit of the slow page was cancelled.
