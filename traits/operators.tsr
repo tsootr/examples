@@ -13,7 +13,7 @@
 //   Add<R = Self>: type Output = Self;   fn add(self, other: R) -> Self.Output
 //   (Sub/sub, Mul/mul, Div/div, Rem/rem are the same)
 //   Neg:           fn neg(self) -> Self
-// Reference: https://github.com/tsootr/book/blob/main/09-traits-and-generics.md#operator-traits, https://github.com/tsootr/reference/blob/main/operators.md
+// Reference: https://github.com/tsootr/book/blob/main/09-traits-and-generics.md#operator-traits, https://github.com/tsootr/lang/blob/main/docs/reference/operators.md
 
 @derive(Plain, Eq, Ord, Debug)
 struct Money {

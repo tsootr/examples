@@ -6,7 +6,7 @@
 // natural question, such as an IP range or a time window.
 //
 // Derivable: no.   Required method: fn contains(self, x: T) -> Bool
-// Reference: https://github.com/tsootr/reference/blob/main/operators.md
+// Reference: https://github.com/tsootr/lang/blob/main/docs/reference/operators.md
 
 // An IPv4 address range written as a prefix, such as 10.0.0.0/8.
 @derive(Plain, Eq, Debug)
