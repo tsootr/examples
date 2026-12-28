@@ -49,7 +49,7 @@ One is a trial: how much of a kernel can be ordinary code, without addresses? It
 
 | Project | What it is |
 |---|---|
-| [kernel](projects/kernel) | building blocks for a kernel: a table whose entries are named by checked numbers, and a queue of such entries; a value that exists once, with its lock; flows of code that take turns on one processor; registers of devices; and pages with an owner, with the tables that map them |
+| [kernel](projects/kernel) | building blocks for a kernel: a table whose entries are named by checked numbers, and a queue of such entries; a value that exists once, with its lock; flows of code that take turns on one processor; registers of devices; pages with an owner, with the tables that map them; and pages that a device has until it confirms the end |
 
 ## Standard traits
 
