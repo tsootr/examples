@@ -14,7 +14,7 @@
 //   - tests that check the exact file contents under `MemFs` and `FakeClock`,
 //     the escaping of newlines (a user can't forge a log line), and what the
 //     whole pipeline lets through, with `CaptureLog` used as a sink.
-// Reference: https://github.com/tsootr/std-docs/blob/main/log.md
+// Reference: https://github.com/tsootr/lang/blob/main/docs/std/log.md
 
 import std/log.{Logger, Record, Field, Level, Sink, Processor, Keep, LogError};
 import std/log.{FileSink, StderrSink, JsonFormatter, LineFormatter};

@@ -13,7 +13,7 @@
 //   - `Option<T>` fields      a missing key or `null` decodes as `none`.
 //
 // Derivable: yes (the only way, in practice).
-// Reference: https://github.com/tsootr/std-docs/blob/main/json.md#the-data-derive, https://github.com/tsootr/std-docs/blob/main/toml.md, https://github.com/tsootr/book/blob/main/15-metaprogramming.md#attributes
+// Reference: https://github.com/tsootr/lang/blob/main/docs/std/json.md#the-data-derive, https://github.com/tsootr/lang/blob/main/docs/std/toml.md, https://github.com/tsootr/book/blob/main/15-metaprogramming.md#attributes
 
 import std/json;
 import std/toml;

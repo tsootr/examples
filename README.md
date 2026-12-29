@@ -1,6 +1,6 @@
 # Tsootr examples
 
-Complete, commented code examples that complement [the book](https://github.com/tsootr/book/blob/main/README.md) and the [standard library reference](https://github.com/tsootr/std-docs/blob/main/README.md). Those keep their examples short; this directory has longer ones that show a feature in context.
+Complete, commented code examples that complement [the book](https://github.com/tsootr/book/blob/main/README.md) and the [standard library reference](https://github.com/tsootr/lang/blob/main/docs/std/README.md). Those keep their examples short; this directory has longer ones that show a feature in context.
 
 ## Conventions
 
@@ -33,7 +33,7 @@ One is an emulator: a program that behaves like another machine. Public test pro
 |---|---|
 | [chip8](projects/chip8) | runs programs for CHIP-8, a very small machine from 1977: instructions as an enum, bits and bytes, a picture in the terminal, recorded keys, tests with a table of cases |
 
-One is a web service with a command line that talks to it ([std/http](https://github.com/tsootr/std-docs/blob/main/http.md)). It works with `curl` too; the first lines of `main.tsr` show how.
+One is a web service with a command line that talks to it ([std/http](https://github.com/tsootr/lang/blob/main/docs/std/http.md)). It works with `curl` too; the first lines of `main.tsr` show how.
 
 | Project | What it is |
 |---|---|
@@ -79,55 +79,55 @@ A *trait* is a named set of abilities that a type can have, such as "can be comp
 
 | Example | What it shows |
 |---|---|
-| [page.tsr](templates/page.tsr) | an HTML page with `html"…"`: a layout, a component with a slot, `:for`/`:if`/`:else`, a form, an HTTP handler, and tests that query the rendered HTML ([std/html](https://github.com/tsootr/std-docs/blob/main/html.md)) |
+| [page.tsr](templates/page.tsr) | an HTML page with `html"…"`: a layout, a component with a slot, `:for`/`:if`/`:else`, a form, an HTTP handler, and tests that query the rendered HTML ([std/html](https://github.com/tsootr/lang/blob/main/docs/std/html.md)) |
 
 ## Real-time
 
 | Example | What it shows |
 |---|---|
-| [chat.tsr](realtime/chat.tsr) | a chat room over WebSockets, a live "people online" counter over Server-Sent Events, a broadcast channel shared by all connections, and in-memory tests ([std/http](https://github.com/tsootr/std-docs/blob/main/http.md#websockets)) |
+| [chat.tsr](realtime/chat.tsr) | a chat room over WebSockets, a live "people online" counter over Server-Sent Events, a broadcast channel shared by all connections, and in-memory tests ([std/http](https://github.com/tsootr/lang/blob/main/docs/std/http.md#websockets)) |
 
 ## Images
 
 | Example | What it shows |
 |---|---|
-| [uploads.tsr](image/uploads.tsr) | an avatar upload endpoint: header check with `image.probe`, orientation fix, several WebP sizes plus a JPEG fallback, metadata removal, a `Semaphore` limiting concurrent work, and tests with images built in code ([std/image](https://github.com/tsootr/std-docs/blob/main/image.md)) |
+| [uploads.tsr](image/uploads.tsr) | an avatar upload endpoint: header check with `image.probe`, orientation fix, several WebP sizes plus a JPEG fallback, metadata removal, a `Semaphore` limiting concurrent work, and tests with images built in code ([std/image](https://github.com/tsootr/lang/blob/main/docs/std/image.md)) |
 
 ## Redis
 
 | Example | What it shows |
 |---|---|
-| [cache.tsr](redis/cache.tsr) | cache-aside reads with `r.cached`, invalidation with `del` and `publish`, a rate limit shared by every instance, a job queue on a stream with a consumer group, and tests with `Redis.in_memory()` and `FakeClock` ([std/redis](https://github.com/tsootr/std-docs/blob/main/redis.md)) |
+| [cache.tsr](redis/cache.tsr) | cache-aside reads with `r.cached`, invalidation with `del` and `publish`, a rate limit shared by every instance, a job queue on a stream with a consumer group, and tests with `Redis.in_memory()` and `FakeClock` ([std/redis](https://github.com/tsootr/lang/blob/main/docs/std/redis.md)) |
 
 ## Archives
 
 | Example | What it shows |
 |---|---|
-| [export.tsr](archive/export.tsr) | a zip export streamed to the browser without temporary files, a safe import of uploaded `.zip`/`.tar.gz` bundles, and tests with archives built in memory, including a hostile one ([std/archive](https://github.com/tsootr/std-docs/blob/main/archive.md)) |
+| [export.tsr](archive/export.tsr) | a zip export streamed to the browser without temporary files, a safe import of uploaded `.zip`/`.tar.gz` bundles, and tests with archives built in memory, including a hostile one ([std/archive](https://github.com/tsootr/lang/blob/main/docs/std/archive.md)) |
 
 ## Binary data
 
 | Example | What it shows |
 |---|---|
-| [events.tsr](wire/events.tsr) | an order event log with `@derive(Wire)`: framed messages in a file, a type that changed over time and a test that old data still decodes, a fast scan with views, and export as Protocol Buffers ([std/wire](https://github.com/tsootr/std-docs/blob/main/wire.md)) |
+| [events.tsr](wire/events.tsr) | an order event log with `@derive(Wire)`: framed messages in a file, a type that changed over time and a test that old data still decodes, a fast scan with views, and export as Protocol Buffers ([std/wire](https://github.com/tsootr/lang/blob/main/docs/std/wire.md)) |
 
 ## Command-line tools
 
 | Example | What it shows |
 |---|---|
-| [admin.tsr](cli/admin.tsr) | admin commands in the service's own binary: subcommands with `@derive(Cli)` and the service configuration flattened in, a confirmation and a password prompt that fail instead of hanging in scripts, a table that turns tab-separated when piped, a progress bar on a backfill, and tests with `cli.parse_from` and `CaptureStdio` ([std/cli](https://github.com/tsootr/std-docs/blob/main/cli.md), [std/term](https://github.com/tsootr/std-docs/blob/main/term.md)) |
+| [admin.tsr](cli/admin.tsr) | admin commands in the service's own binary: subcommands with `@derive(Cli)` and the service configuration flattened in, a confirmation and a password prompt that fail instead of hanging in scripts, a table that turns tab-separated when piped, a progress bar on a backfill, and tests with `cli.parse_from` and `CaptureStdio` ([std/cli](https://github.com/tsootr/lang/blob/main/docs/std/cli.md), [std/term](https://github.com/tsootr/lang/blob/main/docs/std/term.md)) |
 
 ## Logging
 
 | Example | What it shows |
 |---|---|
-| [pipeline.tsr](log/pipeline.tsr) | a `Logger` with a JSON log file, readable warnings on stderr, two processors (add a version field, drop health checks), a custom sink that writes each distinct error once, and tests of the exact output under `MemFs`, `FakeClock` and `CaptureStdio` ([std/log](https://github.com/tsootr/std-docs/blob/main/log.md)) |
+| [pipeline.tsr](log/pipeline.tsr) | a `Logger` with a JSON log file, readable warnings on stderr, two processors (add a version field, drop health checks), a custom sink that writes each distinct error once, and tests of the exact output under `MemFs`, `FakeClock` and `CaptureStdio` ([std/log](https://github.com/tsootr/lang/blob/main/docs/std/log.md)) |
 
 ## Math
 
 | Example | What it shows |
 |---|---|
-| [invoice.tsr](math/invoice.tsr) | money with `Decimal`: exact literals, line totals, VAT rounded with an explicit rounding mode, a bill split with `allocate`, JSON with exact digits, statistics on order values, and a property test that no cent is lost ([std/math](https://github.com/tsootr/std-docs/blob/main/math.md)) |
+| [invoice.tsr](math/invoice.tsr) | money with `Decimal`: exact literals, line totals, VAT rounded with an explicit rounding mode, a bill split with `allocate`, JSON with exact digits, statistics on order values, and a property test that no cent is lost ([std/math](https://github.com/tsootr/lang/blob/main/docs/std/math.md)) |
 
 ## Writing libraries
 

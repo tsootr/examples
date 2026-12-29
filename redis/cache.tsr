@@ -9,7 +9,7 @@
 //   - tests with `Redis.in_memory()`, a fake repository and `FakeClock`.
 //
 // Works the same with Valkey and other Redis-compatible servers.
-// Reference: https://github.com/tsootr/std-docs/blob/main/redis.md, https://github.com/tsootr/book/blob/main/14-building-a-web-service.md#caching-with-redis
+// Reference: https://github.com/tsootr/lang/blob/main/docs/std/redis.md, https://github.com/tsootr/book/blob/main/14-building-a-web-service.md#caching-with-redis
 
 import std/http.{Server, Router, Request, Response, Status, BadRequest};
 import std/redis.{Redis};

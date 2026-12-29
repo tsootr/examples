@@ -11,7 +11,7 @@
 //
 // Each connection is a request task. When a client disconnects, its task is
 // cancelled and `defer` runs; on shutdown, every socket is closed cleanly.
-// Reference: https://github.com/tsootr/std-docs/blob/main/http.md#websockets, https://github.com/tsootr/book/blob/main/14-building-a-web-service.md#real-time-server-sent-events-and-websockets
+// Reference: https://github.com/tsootr/lang/blob/main/docs/std/http.md#websockets, https://github.com/tsootr/book/blob/main/14-building-a-web-service.md#real-time-server-sent-events-and-websockets
 
 import std/http.{Server, Router, Request, Response, WebSocket, WsError, Event};
 import std/html;

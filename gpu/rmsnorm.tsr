@@ -14,7 +14,7 @@
 //   - tests that run on the CPU with `CpuGpu`, which checks every bounds access and
 //     every race between threads, with several subgroup sizes;
 //   - `tsootr test --gpu=all` runs the same tests on each real GPU of the machine.
-// Reference: https://github.com/tsootr/book/blob/main/19-gpu-programming.md, https://github.com/tsootr/std-docs/blob/main/gpu.md, https://github.com/tsootr/std-docs/blob/main/gpu-ops.md
+// Reference: https://github.com/tsootr/book/blob/main/19-gpu-programming.md, https://github.com/tsootr/lang/blob/main/docs/std/gpu.md, https://github.com/tsootr/lang/blob/main/docs/std/gpu-ops.md
 
 import std/gpu.{Device, Buffer, ReadBuffer, Queue, Grid, CpuGpu, GpuError};
 import std/gpu/ops.{Tensor, QTensor, Quant};

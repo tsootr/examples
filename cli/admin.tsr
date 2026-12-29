@@ -19,7 +19,7 @@
 //   - tests with `cli.parse_from`, `CaptureStdio` pretending to be a terminal,
 //     and a fake repository.
 //
-// Reference: https://github.com/tsootr/std-docs/blob/main/cli.md, https://github.com/tsootr/std-docs/blob/main/term.md
+// Reference: https://github.com/tsootr/lang/blob/main/docs/std/cli.md, https://github.com/tsootr/lang/blob/main/docs/std/term.md
 
 import std/cli;
 import std/term;

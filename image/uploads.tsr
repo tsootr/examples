@@ -8,7 +8,7 @@
 //   - remove location and camera data (the default when encoding);
 //   - limit how many images are processed at once with a `Semaphore`;
 //   - test with images built in code, without fixture files.
-// Reference: https://github.com/tsootr/std-docs/blob/main/image.md
+// Reference: https://github.com/tsootr/lang/blob/main/docs/std/image.md
 
 import std/http.{Server, Router, Request, Response, Status, BadRequest};
 import std/image.{Image, Fit, Output, Color, ImageError, Format};

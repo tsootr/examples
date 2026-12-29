@@ -8,7 +8,7 @@
 //   - a fast scan with views, which reads two fields per event and decodes
 //     nothing else;
 //   - the same events exported as Protocol Buffers for another team.
-// Reference: https://github.com/tsootr/std-docs/blob/main/wire.md
+// Reference: https://github.com/tsootr/lang/blob/main/docs/std/wire.md
 
 import std/wire.{Wire};
 import std/wire/protobuf;

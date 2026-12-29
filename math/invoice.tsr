@@ -12,7 +12,7 @@
 //   - JSON with the exact digits;
 //   - statistics on order values with `std/math/stats`;
 //   - a property test proving that `allocate` never loses or creates a cent.
-// Reference: https://github.com/tsootr/std-docs/blob/main/math.md
+// Reference: https://github.com/tsootr/lang/blob/main/docs/std/math.md
 
 import std/math.{Decimal, Rounding};
 import std/math/stats;
