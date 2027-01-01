@@ -24,14 +24,14 @@ struct ChatMessage {
     text: Str,
 }
 
-// Everything the handlers share. `Sender`, `Subscriber` and `Arc` are cheap
+// Everything the handlers share. `Sender`, `Subscriber` and `SyncSharedPtr` are cheap
 // handles: copying them gives another handle to the same channel or counter.
 // Copying a `Subscriber` starts a new subscription, so each connection that
 // receives a copy of the hub sees every message from then on.
 struct Hub {
     publish: Sender<ChatMessage>,
     subscribers: Subscriber<ChatMessage>,
-    online: Arc<Atomic<Int>>,
+    online: SyncSharedPtr<Atomic<Int>>,
     online_changed: Sender<Int>,
     online_subscribers: Subscriber<Int>,
 }
@@ -40,7 +40,7 @@ impl Hub {
     fn new() -> Hub {
         val (publish, subscribers) = channel.broadcast<ChatMessage>();
         val (online_changed, online_subscribers) = channel.broadcast<Int>(capacity: 1);
-        Hub { publish, subscribers, online: Arc.new(Atomic.new(0)), online_changed, online_subscribers }
+        Hub { publish, subscribers, online: SyncSharedPtr.new(Atomic.new(0)), online_changed, online_subscribers }
     }
 
     fn joined(self) -> () {
