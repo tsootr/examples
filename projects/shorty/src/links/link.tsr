@@ -1,5 +1,5 @@
 import std/sql;
-import std/encoding.{Url};
+import std/net/url.{Url};
 
 /// A short link: `GET /{code}` redirects to `url`.
 @derive(Data, Row, Eq, Debug)

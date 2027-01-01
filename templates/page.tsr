@@ -12,9 +12,9 @@
 // Reference: https://github.com/tsootr/lang/blob/main/docs/std/html.md, https://github.com/tsootr/book/blob/main/14-building-a-web-service.md#html-pages
 
 import std/http.{Server, Router, Response};
-import std/encoding.{url};
+import std/net/url;
 import std/html;
-import std/html.{Html, Url};
+import std/html.{Html};
 import std/time.{Date};
 
 struct Task {
