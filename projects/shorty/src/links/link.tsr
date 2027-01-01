@@ -17,10 +17,10 @@ export(package) struct NewLink {
     code: Option<Str> = none,
 }
 
-/// Everything that can go wrong with a link. `Problem` turns each variant
+/// Everything that can go wrong with a link. `Problem` turns each case
 /// into a JSON error response with its status.
 @derive(Error, Problem, Debug)
-export(package) enum LinkError {
+export(package) variant LinkError {
     @{ status: 404, msg: "no link with code {code}" }
     NotFound(code: Str),
 

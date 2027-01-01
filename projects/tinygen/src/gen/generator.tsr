@@ -37,7 +37,7 @@ export(package) struct Sampling {
 
 /// What a job sends back: pieces of text, then one `Done`.
 @derive(Eq, Debug)
-export(package) enum Piece {
+export(package) variant Piece {
     Text(Str),
     Done(Finish),
 }
@@ -51,7 +51,7 @@ export(package) struct Finish {
 
 @derive(Data, Eq, Debug)
 @data(rename_all: "snake_case")
-export(package) enum StopReason {
+export(package) variant StopReason {
     /// The job's `max_tokens` were generated.
     Length,
     /// The model chose to end the text.

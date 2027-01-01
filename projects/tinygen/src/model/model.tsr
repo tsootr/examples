@@ -61,7 +61,7 @@ impl Model {
 }
 
 @derive(Error, Debug)
-export(package) enum LoadError {
+export(package) variant LoadError {
     @{ msg: "the model has no tensor named {name}" }
     Missing(name: Str),
 

@@ -14,7 +14,7 @@ struct AppConfig {
 }
 
 @derive(Error, Debug)
-enum StartError {
+variant StartError {
     @{ msg: "cache_tokens ({cache}) must hold at least one full request: max_prompt + max_tokens = {need}" }
     CacheTooSmall(cache: Int, need: Int),
 }

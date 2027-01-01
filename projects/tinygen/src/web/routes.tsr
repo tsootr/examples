@@ -12,7 +12,7 @@ export(package) struct GenerateRequest {
 }
 
 @derive(Error, Problem, Debug)
-export(package) enum ApiError {
+export(package) variant ApiError {
     @{ status: 422, msg: "{reason}" }
     Invalid(reason: Str),
 

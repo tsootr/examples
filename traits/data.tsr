@@ -19,7 +19,7 @@ import std/json;
 import std/toml;
 
 @derive(Data, Eq, Debug)
-enum Plan { Free, Pro }                         // variants without data encode as their name: "Pro"
+variant Plan { Free, Pro }                         // cases without data encode as their name: "Pro"
 
 @derive(Data, Eq, Debug)
 struct Customer {

@@ -41,7 +41,7 @@ struct AppConfig {
 /// Shop: the web shop and its admin commands.
 @derive(Cli, Eq, Debug)
 @cli(version: "1.4.0")
-enum Command {
+variant Command {
     /// Run the HTTP server.
     Serve(ServeArgs),
     /// Manage user accounts.
@@ -57,7 +57,7 @@ struct ServeArgs {
 }
 
 @derive(Cli, Eq, Debug)
-enum UserCommand {
+variant UserCommand {
     /// Create an account.
     Create(CreateUser),
     /// List every account.
@@ -102,7 +102,7 @@ capability trait Users {
 }
 
 @derive(Error, Debug)
-enum AdminError {
+variant AdminError {
     @{ msg: "no user with email {email}" }
     UnknownUser(email: Str),
 
@@ -220,7 +220,7 @@ fn main() -> () fails Error {
 
 // ---- Tests --------------------------------------------------------------------
 
-test "the command line maps to the command enum" {
+test "the command line maps to the command variant" {
     expect_eq(cli.parse_from<Command>(["user", "create", "ada@example.com", "--admin", "-y"]),
         ok(Command.User(.Create(CreateUser { email: "ada@example.com", admin: true, yes: true }))));
     expect_eq(cli.parse_from<Command>(["serve"]), ok(Command.Serve(ServeArgs { port: 8080 })));

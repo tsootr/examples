@@ -20,7 +20,7 @@ val MAX_SIDE = 8_000;                          // pixels
 val WIDTHS = [64, 256, 512];
 
 @derive(Error, Problem, Debug)
-enum UploadError {
+variant UploadError {
     @{ status: 400, msg: "no file in the `avatar` field" }
     NoFile,
 
@@ -42,7 +42,7 @@ enum UploadError {
 
 // ---- Image processing: pure, no capability ------------------------------------
 
-struct Variant {
+struct Version {
     file_name: Str,
     bytes: Bytes,
 }
@@ -57,13 +57,13 @@ fn check(upload: Bytes) -> () fails UploadError {
     }
 }
 
-fn variants(upload: Bytes) -> List<Variant> fails ImageError {
+fn versions(upload: Bytes) -> List<Version> fails ImageError {
     val img = (try image.decode(upload)).auto_orient();
-    mut out = WIDTHS.map(fn(w) => Variant {
+    mut out = WIDTHS.map(fn(w) => Version {
         file_name: "{w}.webp",
         bytes: img.resize(.Cover(w, w)).encode(.WebP(quality: 80)),
     });
-    out.push(Variant {                            // for clients without WebP support
+    out.push(Version {                         // for clients without WebP support
         file_name: "256.jpg",
         bytes: img.resize(.Cover(256, 256)).encode(.Jpeg(quality: 82)),
     });
@@ -83,7 +83,7 @@ fn upload_avatar(req: Request, work: Semaphore) -> Response fails UploadError wi
     val bytes = upload ?? fail .NoFile;
 
     try check(bytes);
-    val files = try work.acquire(fn() => try variants(bytes));   // at most N images decoded at once
+    val files = try work.acquire(fn() => try versions(bytes));   // at most N images decoded at once
 
     val dir = Path.new("data/avatars/{user_id}");
     try fs.create_dir_all(dir);
@@ -109,7 +109,7 @@ fn photo(width: Int, height: Int) -> Bytes =>
     Image.new(width, height, Color.hex("#3366cc") ?? Color.BLACK).encode(.Jpeg());
 
 test "every size is produced, square" {
-    val files = expect_ok(variants(photo(1200, 800)));
+    val files = expect_ok(versions(photo(1200, 800)));
     expect_eq(files.map(fn(v) => v.file_name), ["64.webp", "256.webp", "512.webp", "256.jpg"]);
     for v in files {
         val info = expect_ok(image.probe(v.bytes));
@@ -118,13 +118,13 @@ test "every size is produced, square" {
 }
 
 test "small images are not enlarged" {
-    val files = expect_ok(variants(photo(100, 100)));
+    val files = expect_ok(versions(photo(100, 100)));
     val largest = expect_ok(image.probe(files[2].bytes));
     expect_eq(largest.width, 100);
 }
 
 test "colours survive the conversion" {
-    val files = expect_ok(variants(photo(600, 600)));
+    val files = expect_ok(versions(photo(600, 600)));
     val small = expect_ok(image.decode(files[0].bytes));
     val expected = Image.new(64, 64, Color.hex("#3366cc") ?? Color.BLACK);
     expect_image_eq(small, expected, tolerance: 0.02);
@@ -136,7 +136,7 @@ test "oversized and non-image uploads are rejected" {
 }
 
 test "location data is removed" {
-    val files = expect_ok(variants(photo(300, 300)));
+    val files = expect_ok(versions(photo(300, 300)));
     for v in files {
         expect_none(expect_ok(image.metadata(v.bytes)).gps);
     }

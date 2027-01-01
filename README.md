@@ -31,7 +31,7 @@ One is an emulator: a program that behaves like another machine. Public test pro
 
 | Project | What it is |
 |---|---|
-| [chip8](projects/chip8) | runs programs for CHIP-8, a very small machine from 1977: instructions as an enum, bits and bytes, a picture in the terminal, recorded keys, tests with a table of cases |
+| [chip8](projects/chip8) | runs programs for CHIP-8, a very small machine from 1977: instructions as a variant, bits and bytes, a picture in the terminal, recorded keys, tests with a table of cases |
 
 One is a web service with a command line that talks to it ([std/http](https://github.com/tsootr/lang/blob/main/docs/std/http.md)). It works with `curl` too; the first lines of `main.tsr` show how.
 
@@ -53,7 +53,7 @@ One is a trial: how much of a kernel can be ordinary code, without addresses? It
 
 ## Standard traits
 
-A *trait* is a named set of abilities that a type can have, such as "can be compared with `==`" or "can be printed". Most can be generated with `@derive(…)` ([05](https://github.com/tsootr/book/blob/main/05-structs-and-enums.md#attributes-and-derive)). All of them can be written by hand with `impl Trait for Type` ([09](https://github.com/tsootr/book/blob/main/09-traits-and-generics.md)). The required methods of each trait are listed in [built-in types reference](https://github.com/tsootr/lang/blob/main/docs/reference/L0104.md).
+A *trait* is a named set of abilities that a type can have, such as "can be compared with `==`" or "can be printed". Most can be generated with `@derive(…)` ([05](https://github.com/tsootr/book/blob/main/05-structs-and-variants.md#attributes-and-derive)). All of them can be written by hand with `impl Trait for Type` ([09](https://github.com/tsootr/book/blob/main/09-traits-and-generics.md)). The required methods of each trait are listed in [built-in types reference](https://github.com/tsootr/lang/blob/main/docs/reference/L0104.md).
 
 | Example | Trait(s) | What it gives a type |
 |---|---|---|

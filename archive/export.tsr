@@ -13,7 +13,7 @@ import std/archive.{Format, ExtractOptions, ArchiveError};
 import std/fs;
 
 @derive(Error, Problem, Debug)
-enum ApiError {
+variant ApiError {
     @{ status: 400, msg: "invalid request", source: cause }
     Request(cause: BadRequest),
 
