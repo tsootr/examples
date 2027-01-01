@@ -6,20 +6,19 @@ import ~/model.{Model, END, forward};
 
 /// Limits that protect the GPU's memory and keep waiting times fair.
 @derive(Config, Debug, Plain)
-pub struct Limits {
+export(package) struct Limits {
     /// Sequences generated together in one step.
-    @config(default: 8) pub max_batch: Int,
+    @config(default: 8) max_batch: Int,
     /// The longest prompt accepted, in bytes.
-    @config(default: 2048) pub max_prompt: Int,
+    @config(default: 2048) max_prompt: Int,
     /// The most tokens one request may ask for.
-    @config(default: 512) pub max_tokens: Int,
+    @config(default: 512) max_tokens: Int,
     /// Tokens the KV cache holds, for every sequence together.
-    @config(default: 16384) pub cache_tokens: Int,
+    @config(default: 16384) cache_tokens: Int,
 }
 
 /// One request for text, sent by an HTTP handler to the generator.
-@open
-pub struct Job {
+export(package) struct Job {
     prompt: Bytes,
     max_tokens: Int,
     sampling: Sampling,
@@ -30,8 +29,7 @@ pub struct Job {
 /// How the next token is chosen. A temperature of 0 always takes the most
 /// likely token; higher temperatures choose more freely.
 @derive(Plain, Debug)
-@open
-pub struct Sampling {
+export(package) struct Sampling {
     temperature: Float,
     top_p: Float,
     seed: Int,
@@ -39,14 +37,13 @@ pub struct Sampling {
 
 /// What a job sends back: pieces of text, then one `Done`.
 @derive(Eq, Debug)
-pub enum Piece {
+export(package) enum Piece {
     Text(Str),
     Done(Finish),
 }
 
 @derive(Data, Eq, Debug)
-@open
-pub struct Finish {
+export(package) struct Finish {
     reason: StopReason,
     prompt_tokens: Int,
     generated_tokens: Int,
@@ -54,7 +51,7 @@ pub struct Finish {
 
 @derive(Data, Eq, Debug)
 @data(rename_all: "snake_case")
-pub enum StopReason {
+export(package) enum StopReason {
     /// The job's `max_tokens` were generated.
     Length,
     /// The model chose to end the text.
@@ -107,7 +104,7 @@ impl Active {
 /// Generates the jobs that arrive on `inbox`, several at a time, until the
 /// channel is closed. It is the only code that uses the GPU, so it decides
 /// alone how its memory is shared.
-pub fn run_generator(model: Model, inbox: Receiver<Job>, limits: Limits) -> () fails GpuError {
+export(package) fn run_generator(model: Model, inbox: Receiver<Job>, limits: Limits) -> () fails GpuError {
     val q = model.device.queue();
     mut cache = try model.new_cache(limits.cache_tokens);
     mut waiting: List<Job> = [];

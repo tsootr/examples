@@ -5,8 +5,7 @@ import ~/links;
 import ~/links.{Link, LinkStore, NewLink, LinkError};
 
 /// What the web layer needs to know from the configuration.
-@open
-pub struct WebConfig {
+export(package) struct WebConfig {
     /// The address clients use, such as `https://sho.rt`; short URLs start with it.
     public_url: Str,
     /// The key that `/api` requests must send.
@@ -15,7 +14,7 @@ pub struct WebConfig {
 
 /// A link as the API returns it.
 @derive(Data, Debug)
-pub struct LinkView {
+export(package) struct LinkView {
     code: Str,
     url: Str,
     short_url: Str,
@@ -33,7 +32,7 @@ fn view(own link: Link, base: Str) -> LinkView {
     }
 }
 
-pub fn routes(cfg: WebConfig) -> Router with LinkStore, Clock, Rand {
+export(package) fn routes(cfg: WebConfig) -> Router with LinkStore, Clock, Rand {
     Router.new()
         .get("/health", fn(_) => "ok")
         .get("/:code", follow)

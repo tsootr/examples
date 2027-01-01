@@ -4,7 +4,7 @@ val ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 /// A random code of 7 characters. With 56 possible characters there are
 /// 56⁷, about 1.7 million million, different codes.
-pub fn random_code() -> Str with Rand {
+export(package) fn random_code() -> Str with Rand {
     val chars: List<Char> = ALPHABET.chars().collect();
     mut code = "";
     for _ in 0..7 {
@@ -14,7 +14,7 @@ pub fn random_code() -> Str with Rand {
 }
 
 /// Checks `new` and stores it, under its own code or a random one.
-pub fn create(new: NewLink) -> Link fails LinkError with LinkStore, Clock, Rand {
+export(package) fn create(new: NewLink) -> Link fails LinkError with LinkStore, Clock, Rand {
     try check_url(new.url);
     if new.code is some(code) {
         try check_code(code);

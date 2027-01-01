@@ -4,7 +4,7 @@ import std/fs.{FsError};
 
 /// Where links are kept. Code that reads or writes links asks for this
 /// capability; `main` provides `SqlLinks`, and tests can provide another.
-pub capability trait LinkStore {
+export(package) capability trait LinkStore {
     fn insert(self, code: Str, url: Str, at: Time) -> Link fails LinkError;
     fn get(self, code: Str) -> Link fails LinkError;
     /// Counts one visit and returns the link's URL.
@@ -13,11 +13,11 @@ pub capability trait LinkStore {
 }
 
 /// The links in an SQL database.
-pub struct SqlLinks { db: Db }
+export(package) struct SqlLinks { db: Db }
 
 impl SqlLinks {
     /// Applies the pending migrations, then uses the database.
-    pub fn open(own db: Db) -> SqlLinks fails sql.Error, FsError with Fs, Log {
+    fn open(own db: Db) -> SqlLinks fails sql.Error, FsError with Fs, Log {
         for name in try sql.migrate(db, sql.embedded_migrations()) {
             log.info("migration applied", ["name": name]);
         }

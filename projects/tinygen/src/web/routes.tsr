@@ -4,8 +4,7 @@ import ~/gen.{Job, Piece, Sampling, Limits};
 
 /// The body of `POST /v1/generate`.
 @derive(Data, Debug)
-@open
-pub struct GenerateRequest {
+export(package) struct GenerateRequest {
     prompt: Str,
     max_tokens: Int = 128,
     temperature: Float = 0.8,
@@ -13,7 +12,7 @@ pub struct GenerateRequest {
 }
 
 @derive(Error, Problem, Debug)
-pub enum ApiError {
+export(package) enum ApiError {
     @{ status: 422, msg: "{reason}" }
     Invalid(reason: Str),
 
@@ -24,7 +23,7 @@ pub enum ApiError {
     ShuttingDown,
 }
 
-pub fn routes(own jobs: Sender<Job>, limits: Limits) -> Router with Rand {
+export(package) fn routes(own jobs: Sender<Job>, limits: Limits) -> Router with Rand {
     Router.new()
         .get("/health", fn(_) => "ok")
         .post("/v1/generate", fn(req) => try generate(req, jobs, limits))

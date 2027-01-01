@@ -4,12 +4,11 @@ import std/gpu.{Device, Buffer, GpuError};
 import std/gpu/ops.{Tensor, QTensor, Quant, QuantError, KvCache, AttentionParams, RopeParams};
 
 /// The token that ends a text. Tokens 0 to 255 are the bytes of the text.
-pub val END: Int32 = 256;
+export(package) val END: Int32 = 256;
 
 /// The shape of a model, from `model.json`.
 @derive(Data, Debug, Plain)
-@open
-pub struct ModelConfig {
+export(package) struct ModelConfig {
     /// 257: the 256 byte values, and `END`.
     vocab: Int,
     /// The width of the vector that represents each token.
@@ -24,16 +23,15 @@ pub struct ModelConfig {
 }
 
 impl ModelConfig {
-    pub fn attention(self) -> AttentionParams =>
+    fn attention(self) -> AttentionParams =>
         AttentionParams { heads: self.heads, kv_heads: self.kv_heads, head_dim: self.head_dim };
 
-    pub fn rope(self) -> RopeParams =>
+    fn rope(self) -> RopeParams =>
         RopeParams { dims: self.head_dim, base: self.rope_base, pairs: .Halves };
 }
 
 /// The weights of one layer. Matrices are compressed, one output per row.
-@open
-pub struct Layer {
+export(package) struct Layer {
     attn_norm: Tensor<Float32>,
     wq: QTensor,
     wk: QTensor,
@@ -46,8 +44,7 @@ pub struct Layer {
 }
 
 /// A model whose weights are on the GPU.
-@open
-pub struct Model {
+export(package) struct Model {
     device: Device,
     config: ModelConfig,
     embed: QTensor,
@@ -58,13 +55,13 @@ pub struct Model {
 
 impl Model {
     /// Memory for the keys and values of `tokens` tokens, shared by every sequence.
-    pub fn new_cache(self, tokens: Int) -> KvCache fails GpuError =>
+    fn new_cache(self, tokens: Int) -> KvCache fails GpuError =>
         try KvCache.new(self.device, layers: self.config.layers, kv_heads: self.config.kv_heads,
             head_dim: self.config.head_dim, max_tokens: tokens);
 }
 
 @derive(Error, Debug)
-pub enum LoadError {
+export(package) enum LoadError {
     @{ msg: "the model has no tensor named {name}" }
     Missing(name: Str),
 
@@ -107,7 +104,7 @@ impl Model {
     /// Loads a model directory: `model.json` describes the tensors, and
     /// `weights.bin` holds them. Each tensor goes from the file to the GPU in
     /// pieces, so the file is never held in memory.
-    pub fn load(own device: Device, dir: Path) -> Model fails LoadError with Fs {
+    fn load(own device: Device, dir: Path) -> Model fails LoadError with Fs {
         val file = try json.decode<ModelFile>(try fs.read_to_str(dir / "model.json"));
         val c = file.config;
         val w = Weights { path: dir / "weights.bin", tensors: file.tensors };

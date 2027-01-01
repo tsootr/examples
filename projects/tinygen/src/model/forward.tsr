@@ -8,7 +8,7 @@ import std/gpu/ops.{Tensor, KvCache, SeqId};
 /// `tokens` are split evenly between `seqs`: either one sequence with all
 /// the tokens of its prompt, or several sequences with one new token each.
 /// Their keys and values are added to `cache`.
-pub fn forward(m: Model, q: Queue, mut cache: KvCache, tokens: List<Int32>, seqs: List<SeqId>) -> Tensor<Float32> fails GpuError {
+export(package) fn forward(m: Model, q: Queue, mut cache: KvCache, tokens: List<Int32>, seqs: List<SeqId>) -> Tensor<Float32> fails GpuError {
     val per_seq = tokens.len() / seqs.len();
     // Each sequence continues where its cached tokens end.
     mut positions: List<Int32> = [];

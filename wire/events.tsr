@@ -18,7 +18,7 @@ import std/fs.{File, OpenOptions};
 // field 5 (`coupon`) is new.
 @derive(Wire, Arbitrary, Eq, Debug)
 @{ wire: (reserved: [4]) }
-pub struct OrderPlaced {
+export(package) struct OrderPlaced {
     @wire(1) id: Int,
     @wire(2) customer: Str,
     @wire(3) lines: List<Line>,
@@ -26,7 +26,7 @@ pub struct OrderPlaced {
 }
 
 @derive(Wire, Arbitrary, Eq, Debug)
-pub struct Line {
+export(package) struct Line {
     @wire(1) sku: Str,
     @wire(2) quantity: Int32,
     @wire(3) price_cents: Int,

@@ -8,7 +8,7 @@ impl Model {
     /// the text. It has the shape of a real model, so every operation runs,
     /// but the outputs of its attention and feed-forward parts are zero.
     /// For tests, and for trying the service with `model = "builtin:counting"`.
-    pub fn counting(own device: Device) -> Model fails GpuError {
+    fn counting(own device: Device) -> Model fails GpuError {
         val c = ModelConfig { vocab: 257, dim: 320, layers: 2, heads: 4, kv_heads: 4, head_dim: 80, ffn_dim: 640 };
         val q = device.queue();
         // Token t is represented by the unit vector t, and output row v reads

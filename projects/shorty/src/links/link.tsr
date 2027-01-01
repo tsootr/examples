@@ -3,8 +3,7 @@ import std/encoding.{Url};
 
 /// A short link: `GET /{code}` redirects to `url`.
 @derive(Data, Row, Eq, Debug)
-@open
-pub struct Link {
+export(package) struct Link {
     code: Str,
     url: Str,
     created_at: Time,
@@ -13,8 +12,7 @@ pub struct Link {
 
 /// The body of `POST /api/links`. Without a `code`, one is chosen at random.
 @derive(Data, Debug)
-@open
-pub struct NewLink {
+export(package) struct NewLink {
     url: Str,
     code: Option<Str> = none,
 }
@@ -22,7 +20,7 @@ pub struct NewLink {
 /// Everything that can go wrong with a link. `Problem` turns each variant
 /// into a JSON error response with its status.
 @derive(Error, Problem, Debug)
-pub enum LinkError {
+export(package) enum LinkError {
     @{ status: 404, msg: "no link with code {code}" }
     NotFound(code: Str),
 
@@ -43,7 +41,7 @@ pub enum LinkError {
 val RESERVED = ["api", "health"];
 
 /// Only absolute `http` and `https` links can be shortened.
-pub fn check_url(url: Str) -> () fails LinkError {
+export(package) fn check_url(url: Str) -> () fails LinkError {
     guard url.len() <= 2048 else { fail .Invalid(reason: "a link has at most 2048 characters"); }
     val parsed = Url.parse(url) catch { _ => fail .Invalid(reason: "not a valid URL") };
     guard parsed.scheme() == "http" || parsed.scheme() == "https" else {
@@ -52,7 +50,7 @@ pub fn check_url(url: Str) -> () fails LinkError {
 }
 
 /// A code chosen by the client: 4 to 32 letters, digits, `-` or `_`.
-pub fn check_code(code: Str) -> () fails LinkError {
+export(package) fn check_code(code: Str) -> () fails LinkError {
     guard code.len() >= 4 && code.len() <= 32 else {
         fail .Invalid(reason: "a code has 4 to 32 characters");
     }
