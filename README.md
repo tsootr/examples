@@ -39,7 +39,7 @@ One is a web service with a command line that talks to it ([std/http](https://gi
 |---|---|
 | [notes](projects/notes) | short notes kept by a web service: routes, errors as responses, a store as a capability, an HTTP client, and tests without a network |
 
-One shows how to call a library written in C ([calling C](https://github.com/tsootr/lang/blob/main/docs/reference/calling-c.md)). It needs the library zlib, `libz.so.1`, which nearly every Linux system has.
+One shows how to call a library written in C ([calling C](https://github.com/tsootr/lang/blob/main/docs/reference/README.md#calling-c)). It needs the library zlib, `libz.so.1`, which nearly every Linux system has.
 
 | Project | What it is |
 |---|---|
@@ -53,7 +53,7 @@ One is a trial: how much of a kernel can be ordinary code, without addresses? It
 
 ## Standard traits
 
-A *trait* is a named set of abilities that a type can have, such as "can be compared with `==`" or "can be printed". Most can be generated with `@derive(…)` ([05](https://github.com/tsootr/book/blob/main/05-structs-and-enums.md#attributes-and-derive)). All of them can be written by hand with `impl Trait for Type` ([09](https://github.com/tsootr/book/blob/main/09-traits-and-generics.md)). The required methods of each trait are listed in [built-in types reference](https://github.com/tsootr/lang/blob/main/docs/reference/built-in-types.md#core-traits).
+A *trait* is a named set of abilities that a type can have, such as "can be compared with `==`" or "can be printed". Most can be generated with `@derive(…)` ([05](https://github.com/tsootr/book/blob/main/05-structs-and-enums.md#attributes-and-derive)). All of them can be written by hand with `impl Trait for Type` ([09](https://github.com/tsootr/book/blob/main/09-traits-and-generics.md)). The required methods of each trait are listed in [built-in types reference](https://github.com/tsootr/lang/blob/main/docs/reference/L0104.md).
 
 | Example | Trait(s) | What it gives a type |
 |---|---|---|
