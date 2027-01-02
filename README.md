@@ -33,7 +33,7 @@ One is an emulator: a program that behaves like another machine. Public test pro
 |---|---|
 | [chip8](projects/chip8) | runs programs for CHIP-8, a very small machine from 1977: instructions as a variant, bits and bytes, a picture in the terminal, recorded keys, tests with a table of cases |
 
-One is a web service with a command line that talks to it ([std/http](https://github.com/tsootr/lang/blob/main/docs/std/http.md)). It works with `curl` too; the first lines of `main.tsr` show how.
+One is a web service with a command line that talks to it ([std/net/http](https://github.com/tsootr/lang/blob/main/docs/std/http.md)). It works with `curl` too; the first lines of `main.tsr` show how.
 
 | Project | What it is |
 |---|---|
@@ -85,7 +85,7 @@ A *trait* is a named set of abilities that a type can have, such as "can be comp
 
 | Example | What it shows |
 |---|---|
-| [chat.tsr](realtime/chat.tsr) | a chat room over WebSockets, a live "people online" counter over Server-Sent Events, a broadcast channel shared by all connections, and in-memory tests ([std/http](https://github.com/tsootr/lang/blob/main/docs/std/http.md#websockets)) |
+| [chat.tsr](realtime/chat.tsr) | a chat room over WebSockets, a live "people online" counter over Server-Sent Events, a broadcast channel shared by all connections, and in-memory tests ([std/net/http](https://github.com/tsootr/lang/blob/main/docs/std/http.md#websockets)) |
 
 ## Images
 

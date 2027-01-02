@@ -1,4 +1,4 @@
-import std/http.{TestClient, Status};
+import std/net/http.{TestClient, Status};
 import std/sql/sqlite;
 import std/testing.{FakeClock, MemFs, SeededRand, CaptureLog};
 import ~/links.{SqlLinks, LinkStore};

@@ -1,5 +1,5 @@
-import std/http;
-import std/http.{Router, Request, Response, Event, BadRequest};
+import std/net/http;
+import std/net/http.{Router, Request, Response, Event, BadRequest};
 import ~/gen.{Job, Piece, Sampling, Limits};
 
 /// The body of `POST /v1/generate`.

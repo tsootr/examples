@@ -1,6 +1,6 @@
 import std/config;
 import std/fs.{Path};
-import std/http.{Server};
+import std/net/http.{Server};
 import ~/model.{Model};
 import ~/gen.{Job, Limits, run_generator};
 import ~/web;

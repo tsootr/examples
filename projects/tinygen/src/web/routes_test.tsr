@@ -1,4 +1,4 @@
-import std/http.{TestClient, Status};
+import std/net/http.{TestClient, Status};
 import std/gpu.{CpuGpu};
 import std/testing.{SeededRand};
 import ~/model.{Model};

@@ -8,7 +8,7 @@
 //   - tests that build archives in memory, including a hostile one.
 // Reference: https://github.com/tsootr/lang/blob/main/docs/std/archive.md, https://github.com/tsootr/lang/blob/main/docs/std/compress.md
 
-import std/http.{Server, Router, Request, Response, Status, BadRequest};
+import std/net/http.{Server, Router, Request, Response, Status, BadRequest};
 import std/archive.{Format, ExtractOptions, ArchiveError};
 import std/fs;
 
